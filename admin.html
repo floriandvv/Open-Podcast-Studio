@@ -565,7 +565,7 @@
   /* The four admin areas keep the existing theme tokens and live DOM state. */
   .admin-intro { margin:8px 0 0; color:var(--muted); font-size:14px; line-height:1.6; }
   .admin-tabs { position:sticky; top:0; z-index:20; display:grid;
-    grid-template-columns:minmax(0,1.35fr) minmax(0,1.3fr) minmax(0,.7fr) minmax(0,1fr);
+    grid-template-columns:repeat(5,minmax(0,1fr));
     gap:4px; padding:6px; background:var(--panel); border:1px solid var(--border); border-radius:10px; }
   .admin-tab { appearance:none; min-width:0; padding:12px 10px; border:1px solid transparent;
     border-radius:6px; background:transparent; color:var(--muted); cursor:pointer;
@@ -661,6 +661,28 @@
     #audio-profiles .cfg-row.cfg-row-num { grid-template-columns:minmax(0,1fr); }
   }
 
+  .auth-section { border-top:1px solid var(--border); margin-top:24px; padding-top:20px; }
+  .auth-section h3 { margin:0 0 12px; }
+  .auth-section > .sub { margin-bottom:16px; }
+  .auth-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .auth-status { overflow-wrap:anywhere; flex:1 1 240px; }
+  .auth-table-wrap { max-width:100%; overflow-x:auto; margin-top:12px; }
+  .auth-table { border-collapse:collapse; width:100%; }
+  .auth-table th,.auth-table td { text-align:left; padding:12px 8px; border-bottom:1px solid var(--border); vertical-align:top; overflow-wrap:anywhere; }
+  .auth-table th { color:var(--muted); font-size:12px; }
+  .auth-table .btn { font-size:12px; padding:8px; }
+  .auth-editor { border:1px solid var(--border); padding:16px; margin-top:16px; border-radius:8px; }
+  #auth-management .cfg-row input:not([type=checkbox]),#auth-management select,#auth-management textarea {
+    width:min(100%,420px); min-width:0; background:var(--panel2); color:var(--text);
+    border:1px solid var(--border); border-radius:6px; padding:10px; font:inherit; }
+  #auth-management textarea { resize:vertical; }
+  #auth-management input[type=checkbox] { width:22px; height:22px; accent-color:var(--brand); }
+  #auth-management [hidden] { display:none !important; }
+  @media(max-width:720px) {
+    .auth-table { min-width:580px; }
+    #auth-management .cfg-row input:not([type=checkbox]),#auth-management select,#auth-management textarea { width:100%; }
+    .auth-editor { padding:12px; }
+  }
 </style>
 <!-- Branding zuletzt: ueberschreibt die :root-Defaults oben. -->
 <!--BRANDING-->
@@ -683,6 +705,7 @@
   <div class="admin-tabs" role="tablist" aria-label="Admin-Bereiche" data-i18n-aria-label="admin.navigation_label" aria-orientation="horizontal">
     <button type="button" class="admin-tab" id="admin-tab-dashboard" role="tab" aria-controls="admin-panel-dashboard" aria-selected="true" tabindex="0" data-admin-tab="dashboard" data-i18n="admin.tab_dashboard">Dashboard/Statusübersicht</button>
     <button type="button" class="admin-tab" id="admin-tab-settings" role="tab" aria-controls="admin-panel-settings" aria-selected="false" tabindex="-1" data-admin-tab="settings" data-i18n="admin.tab_settings">Allgemeine Einstellungen</button>
+    <button type="button" class="admin-tab" id="admin-tab-authentication" role="tab" aria-controls="admin-panel-authentication" aria-selected="false" tabindex="-1" data-admin-tab="authentication" data-i18n="ux.auth_tab">Benutzer und Anmeldung</button>
     <button type="button" class="admin-tab" id="admin-tab-themes" role="tab" aria-controls="admin-panel-themes" aria-selected="false" tabindex="-1" data-admin-tab="themes" data-i18n="admin.tab_themes">Themes</button>
     <button type="button" class="admin-tab" id="admin-tab-rooms" role="tab" aria-controls="admin-panel-rooms" aria-selected="false" tabindex="-1" data-admin-tab="rooms" data-i18n="admin.tab_rooms">Raumübersicht</button>
   </div>
@@ -838,33 +861,18 @@
 
   <section class="panel" id="audio-profiles" data-i18n-aria-label="ux.recording_settings" aria-label="Aufnahmeeinstellungen"></section>
   <section class="panel" id="upload-settings" data-i18n-aria-label="ux.upload_settings" aria-label="Uploads"></section>
-  <section class="panel" id="jitsi-settings" data-i18n-aria-label="ux.jitsi_settings" aria-label="Jitsi"></section>
+  <section class="panel" id="jitsi-settings" data-i18n-aria-label="ux.jitsi_settings" aria-label="Live-Call-Anbieter"></section>
   <section class="panel" id="consent-settings" data-i18n-aria-label="ux.consent_settings" aria-label="Aufnahme und Datenschutz"></section>
-  <section class="panel" id="password-settings" aria-labelledby="password-heading">
-    <h3 class="admin-panel-heading" id="password-heading" data-i18n="admin.passwords">Passwörter</h3>
-    <p class="sub" style="margin:6px 0 0">Admin- und Host-Passwort zurücksetzen — ohne <code>.env</code>-Edit oder Neustart.</p>
-    <div style="margin-top:14px">
-      <div class="cfg-row">
-        <div>
-          <label for="newAdminPw">Neues Admin-Passwort</label>
-          <div class="desc">Vollzugriff: Admin-Panel + Host-Studio.</div>
-        </div>
-        <input type="password" id="newAdminPw" placeholder="mind. 4 Zeichen"
-               style="width:220px;background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font:inherit">
-        <button class="btn btn-primary" id="setAdminPwBtn">Setzen</button>
-      </div>
-      <div class="cfg-row">
-        <div>
-          <label for="newHostPw">Neues Host-Passwort</label>
-          <div class="desc">Eingeschränkt: nur Raum-Eingabe + Host-Studio.</div>
-        </div>
-        <input type="password" id="newHostPw" placeholder="mind. 4 Zeichen"
-               style="width:220px;background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font:inherit">
-        <button class="btn btn-primary" id="setHostPwBtn">Setzen</button>
-      </div>
-      <p class="cfg-status" id="adminPasswordStatus" role="status"></p><p class="cfg-status" id="hostPasswordStatus" role="status"></p>
-    </div>
+
   </section>
+
+  <section class="admin-tab-panel" id="admin-panel-authentication" role="tabpanel" aria-labelledby="admin-tab-authentication" tabindex="0" hidden>
+    <div class="admin-section-intro">
+      <h2 data-i18n="ux.auth_tab">Benutzer und Anmeldung</h2>
+      <p class="sub" data-i18n="ux.auth_intro">Lokale Konten, Gruppenrechte und OpenID Connect zentral verwalten.</p>
+    </div>
+    <div class="panel" id="auth-management"></div>
+    <noscript><p data-i18n="ux.auth_javascript_required">Bitte JavaScript aktivieren, um dich anzumelden.</p></noscript>
   </section>
 
   <section class="admin-tab-panel" id="admin-panel-themes" role="tabpanel" aria-labelledby="admin-tab-themes" tabindex="0" hidden>
@@ -1674,19 +1682,7 @@
     }catch(err){flash($('brandStatus'),'Fehler: '+err.message,false);}
   });
 
-  // ── Passwörter ───────────────────────────────────────────────────────────
-  async function setPassword(role, inputEl) {
-    const button=$(role==='admin'?'setAdminPwBtn':'setHostPwBtn');
-    if(button.disabled)return;
-    const status=$(role==='admin'?'adminPasswordStatus':'hostPasswordStatus');
-    button.disabled=true;status.textContent=PodcastUX.t('saving');
-    try{
-      await PodcastUX.request('/admin/password',{method:'POST',body:JSON.stringify({role,new_password:inputEl.value})});
-      inputEl.value='';status.textContent=PodcastUX.t('password_saved');
-    }catch(error){status.textContent=PodcastUX.error(error);}finally{button.disabled=false;}
-  }
-  $('setAdminPwBtn').addEventListener('click', () => setPassword('admin', $('newAdminPw')));
-  $('setHostPwBtn').addEventListener('click', () => setPassword('host', $('newHostPw')));
+  // User and group administration is implemented in auth-admin.js.
 
   // ── Gast-Link-Token (Feature 2) ──────────────────────────────────────────
   function tokenStatus(t) {
@@ -2358,7 +2354,7 @@
     // Nur die Felder, die die Darstellung beeinflussen.
     return JSON.stringify(sessions.map(s => [
       s.room, s.guest, s.session, s.state, s.chunks_count,
-      s.size_mb, s.has_wav, s.has_mixdown, s.archived, s.online, s.label, s.quality_report,
+      s.size_mb, s.has_wav, s.has_mixdown, s.mixdown_available, s.archived, s.online, s.label, s.quality_report,
     ]));
   }
 
@@ -2509,7 +2505,7 @@
       for (const [sessionId, tracks] of sessionGroups) {
         const first = tracks[0];
         const latest = Math.max(...tracks.map(x => Number(x.last_seen || 0)));
-        const hasMix = tracks.some(x => x.has_mixdown);
+        const hasMix = tracks.some(x => x.mixdown_available || x.has_mixdown);
         const mixUrl = tracks.find(x => x.mixdown_url)?.mixdown_url || '';
         const zipUrl = `${SERVER}/admin/session-export/${encodeURIComponent(room)}/${encodeURIComponent(sessionId)}`;
         const title = first.label || sessionId;
@@ -2518,7 +2514,7 @@
             <div><span class="session-title">${esc(title)}</span>
               <span class="session-meta">ID ${esc(sessionId)} · ${esc(fmtTime(latest))} · ${tracks.length} Gastspur(en)</span></div>
             <div class="session-player">${hasMix && mixUrl
-              ? `<audio controls preload="metadata" src="${esc(mixUrl)}"></audio>`
+              ? `<audio controls preload="none" src="${esc(mixUrl)}"></audio>`
               : '<span class="sub">Noch kein MP3-Mixdown verfügbar.</span>'}</div>
             <div class="session-actions">${tracks.some(x => x.has_wav)
               ? `<a class="btn btn-brand" href="${zipUrl}">${esc(PodcastUX.t('profile_session_archive'))}</a>` : ''}</div>
@@ -2615,8 +2611,13 @@
 
   // ── Logout ───────────────────────────────────────────────────────────────
   $('logoutBtn').addEventListener('click', async () => {
-    await fetch('/logout', { method: 'POST' });
-    location.href = '/login';
+    try {
+      const result = await fetch('/logout', { method: 'POST', credentials: 'same-origin' });
+      if (!result.ok) throw new Error('logout');
+      location.href = '/login?manual=1';
+    } catch (_) {
+      alert(window.OpenPodcastI18n.t('ux.auth_logout_failed'));
+    }
   });
 
   // Feature 8: Custom Branding — nur Titel/Favicon hier.
@@ -2642,5 +2643,6 @@
 
 <script src="/jitsi/admin.js" defer></script>
 <script src="/assets/audio-profiles.js" defer></script>
+<script src="/auth/assets/auth-admin.js" defer></script>
 </body>
 </html>

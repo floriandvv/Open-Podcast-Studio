@@ -49,13 +49,13 @@
   .sub  { color: var(--muted); font-size: 15px; margin: -12px 0 0; }
   label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 6px; }
   .input-wrap { position: relative; }
-  #pw {
+  #pw, #username {
     width: 100%; background: var(--panel2); color: var(--text);
     border: 1px solid var(--border); border-radius: 8px;
     padding: 12px 44px 12px 14px; font: inherit; font-size: 16px;
     outline: none; transition: border-color .15s;
   }
-  #pw:focus { border-color: var(--brand); }
+  #pw:focus, #username:focus { border-color: var(--brand); }
   .toggle-pw {
     position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
     background: none; border: none; cursor: pointer; padding: 4px;
@@ -86,6 +86,13 @@
     border-radius: 50%; animation: spin .7s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
+  [hidden] { display: none !important; }
+  .card { width: min(440px, calc(100vw - 32px)); max-width: 440px; }
+  .oidc-login { display: block; padding: 13px 16px; text-align: center;
+    border: 1px solid var(--brand); border-radius: 8px; color: var(--text);
+    text-decoration: none; font-weight: 600; overflow-wrap: anywhere; }
+  .oidc-login:hover { background: var(--surface-hover); }
+  @media (max-width: 480px) { .card { padding: 26px 20px; } }
 </style>
 <!-- Branding zuletzt: ueberschreibt die :root-Defaults oben. -->
 <!--BRANDING-->
@@ -97,14 +104,19 @@
 
   <div id="msg" class="msg" role="alert" aria-live="assertive"></div>
 
-  <form id="loginForm" autocomplete="on" novalidate>
+  <form id="loginForm" autocomplete="on" hidden>
     <div style="display:flex;flex-direction:column;gap:16px">
+      <div>
+        <label for="username" data-i18n="ux.auth_username">Benutzername</label>
+        <input id="username" name="username" type="text" autocomplete="username"
+               maxlength="64" autocapitalize="none" spellcheck="false" required>
+      </div>
       <div>
         <label for="pw" class="visually-hidden" data-i18n="login.password">Passwort</label>
         <div class="input-wrap">
           <input type="password" id="pw" name="password"
                  autocomplete="current-password"
-                 placeholder="Passwort" data-i18n-placeholder="login.password" required autofocus>
+                 placeholder="Passwort" data-i18n-placeholder="login.password" required>
           <button type="button" class="toggle-pw" id="togglePw"
                   aria-label="Passwort anzeigen/verbergen" data-i18n-aria-label="login.toggle_password" aria-pressed="false">👁</button>
         </div>
@@ -114,88 +126,11 @@
       </button>
     </div>
   </form>
+  <a id="oidcLogin" class="oidc-login" href="/auth/oidc/start" hidden data-i18n-ignore></a>
+  <noscript><p data-i18n="ux.auth_javascript_required">Bitte JavaScript aktivieren, um dich anzumelden.</p></noscript>
+  <!--AUTH_OPTIONS-->
 </main>
 
-<script>
-(() => {
-  // Embedded branding is authoritative; no second network request.
-  const branding = window.__BRANDING__;
-  if (branding?.name) {
-    document.title = (window.OpenPodcastI18n?.t('login.title', document.title) || document.title)
-      .replace('Podcast Studio', branding.name);
-    document.querySelector('title').removeAttribute('data-i18n');
-  }
-
-  const form      = document.getElementById('loginForm');
-  const t = (key, fallback) => window.OpenPodcastI18n?.t(key, fallback) || fallback;
-  // The server renders the globally configured locale before first paint.
-  // Do not fetch or force a different language on the login page.
-  const pwInput   = document.getElementById('pw');
-  const submitBtn = document.getElementById('submitBtn');
-  const btnLabel  = document.getElementById('btnLabel');
-  const msg       = document.getElementById('msg');
-  const togglePw  = document.getElementById('togglePw');
-
-  // Passwort anzeigen / verbergen
-  togglePw.addEventListener('click', () => {
-    const isText = pwInput.type === 'text';
-    pwInput.type = isText ? 'password' : 'text';
-    togglePw.textContent = isText ? '👁' : 'X';
-    togglePw.setAttribute('aria-pressed', String(!isText));
-    pwInput.focus();
-  });
-
-  function showMsg(text, type) {
-    msg.textContent = window.OpenPodcastI18n?.translateMessage(text) || text;
-    msg.className   = 'msg ' + type;
-  }
-
-  function setLoading(on) {
-    submitBtn.disabled = on;
-    btnLabel.replaceChildren();
-    if (on) {
-      const spinner = document.createElement('span');
-      spinner.className = 'spinner';
-      spinner.setAttribute('aria-hidden', 'true');
-      btnLabel.append(spinner, ' ');
-    }
-    btnLabel.append(document.createTextNode(on
-      ? t('login.loading', 'Anmelden…') : t('login.submit', 'Anmelden')));
-  }
-
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const password = pwInput.value;
-    if (!password) { showMsg('Bitte ein Passwort eingeben.', 'err'); return; }
-
-    setLoading(true);
-    msg.className = 'msg'; // ausblenden
-
-    try {
-      const fd = new FormData();
-      fd.append('password', password);
-
-      const res  = await fetch('/login', { method: 'POST', body: fd });
-      const data = await res.json();
-
-      if (data.ok) {
-        showMsg('Anmeldung erfolgreich. Weiterleitung…', 'info');
-        // Redirect-Ziel aus URL-Parameter ?next= lesen, sonst /
-        const params = new URLSearchParams(location.search);
-        const next   = params.get('next') || data.redirect || '/';
-        setTimeout(() => { location.href = next; }, 500);
-      } else {
-        showMsg(data.error || 'Anmeldung fehlgeschlagen.', 'err');
-        pwInput.value = '';
-        pwInput.focus();
-        setLoading(false);
-      }
-    } catch (err) {
-      showMsg('Verbindungsfehler: ' + err.message, 'err');
-      setLoading(false);
-    }
-  });
-})();
-</script>
+<script src="/auth/assets/auth-login.js" defer></script>
 </body>
 </html>

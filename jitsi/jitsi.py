@@ -71,6 +71,8 @@ class JitsiService:
     def __init__(self,api,studio):
         self.a,self.s=api,studio
         self.closing_jobs=set()
+        from jitsi.mirotalk import MiroTalk
+        self.mirotalk=MiroTalk(origin)
         self.domain=os.getenv("JITSI_DOMAIN","").strip()
         self.self_origin=origin("https://"+self.domain) if self.domain else ""
         self.secret=os.getenv("JITSI_APP_SECRET","")
@@ -117,6 +119,7 @@ class JitsiService:
                 'mode':os.getenv('JITSI_MODE','self_hosted' if self.domain else 'off'),
                 'public_url':os.getenv('JITSI_PUBLIC_URL','https://meet.jit.si')}
             stored.setdefault('jaas_app_id','')
+            stored.setdefault('mirotalk_url',self.mirotalk.origin)
             self.settings=self.validate(stored)
             c.execute('INSERT OR REPLACE INTO jitsi_settings VALUES(1,?)',(json.dumps(self.settings),))
         from jitsi.webhooks import JaaSWebhooks
@@ -149,7 +152,7 @@ class JitsiService:
 
     @staticmethod
     def validate(p):
-        if not isinstance(p,dict) or not {'mode','public_url'}<=set(p) or set(p)-{'mode','public_url','jaas_app_id','empty_room_grace_s','host_absence_grace_s'} or p['mode'] not in ('off','public','self_hosted','jaas'):
+        if not isinstance(p,dict) or not isinstance(p.get('mode'),str) or not {'mode','public_url'}<=set(p) or set(p)-{'mode','public_url','jaas_app_id','empty_room_grace_s','host_absence_grace_s','mirotalk_url'} or p['mode'] not in ('off','public','self_hosted','jaas','mirotalk'):
             raise HTTPException(422,'ux.invalid_settings')
         app_id=p.get('jaas_app_id','')
         if not isinstance(app_id,str):raise HTTPException(422,'ux.invalid_jaas_app_id')
@@ -157,7 +160,11 @@ class JitsiService:
         if '/' in app_id:raise HTTPException(422,'ux.jaas_app_id_not_key')
         if app_id and not JAAS_APP_ID.fullmatch(app_id) or p['mode']=='jaas' and not app_id:
             raise HTTPException(422,'ux.invalid_jaas_app_id')
-        result={'mode':p['mode'],'public_url':origin(p['public_url']),'jaas_app_id':app_id}
+        miro_url=p.get('mirotalk_url','')
+        if not isinstance(miro_url,str):raise HTTPException(422,'ux.invalid_url')
+        miro_url=origin(miro_url) if miro_url.strip() else ''
+        if p['mode']=='mirotalk' and not miro_url:raise HTTPException(422,'ux.mirotalk_url_required')
+        result={'mode':p['mode'],'public_url':origin(p['public_url']),'jaas_app_id':app_id,'mirotalk_url':miro_url}
         for key,default in [('empty_room_grace_s',60),('host_absence_grace_s',300)]:
             value=p.get(key,default)
             if isinstance(value,bool) or not isinstance(value,int) or value not in (0,) and not 10<=value<=3600:
@@ -165,6 +172,7 @@ class JitsiService:
             result[key]=value
         return result
     def configured(self):
+        if self.settings['mode']=='mirotalk':return self.mirotalk.ready(self.settings['mirotalk_url'])
         if self.settings['mode']=='public':return True
         if self.settings['mode']=='jaas':return self.jaas_ready()
         return self.settings['mode']=='self_hosted' and self.self_ready()
@@ -174,9 +182,11 @@ class JitsiService:
         app_id=self.settings['jaas_app_id'] if app_id is None else app_id
         return bool(app_id and self.jaas_env_ready and self.jaas_key_id.split('/')[0]==app_id)
     def embed_origin(self):
+        if self.settings['mode']=='mirotalk':return self.settings['mirotalk_url']
         if self.settings['mode']=='jaas':return JAAS_ORIGIN
         return self.settings['public_url'] if self.settings['mode']=='public' else self.self_origin if self.settings['mode']=='self_hosted' else ''
     def sdk_url(self):
+        if self.settings['mode']=='mirotalk':return ''
         if self.settings['mode']=='jaas':
             return JAAS_ORIGIN+'/'+self.settings['jaas_app_id']+'/external_api.js' if self.settings['jaas_app_id'] else ''
         return self.embed_origin()+'/external_api.js' if self.embed_origin() else ''
@@ -185,7 +195,8 @@ class JitsiService:
         with self.s.db() as c:count=c.execute("SELECT COUNT(*) FROM jitsi_calls WHERE state!='closed' AND detached=0").fetchone()[0]
         return dict(ok=True,settings=self.settings,configured=self.configured(),self_hosted_ready=self.self_ready(),
                     jaas_ready=self.jaas_ready(),jaas_credentials_ready=self.jaas_env_ready,webhook_ready=self.webhooks.ready,
-                    self_hosted_domain=self.domain,active_sessions=count)
+                    self_hosted_domain=self.domain,active_sessions=count,
+                    mirotalk_ready=self.mirotalk.ready(self.settings['mirotalk_url']),mirotalk_api_enabled=bool(self.mirotalk.api_key))
     def usage_configured(self):
         try:
             u=urlsplit(self.usage_url.replace('{app_id}', self.settings['jaas_app_id']))
@@ -272,7 +283,7 @@ class JitsiService:
         self.auth(request,room)
         call=self.latest(room)
         with self.s.db() as c:
-            count=c.execute("SELECT COUNT(*) FROM jitsi_participants WHERE call_id=? AND state='joined' AND updated>?",(call['id'] if call and call['state']=='active' else '',time.time()-30)).fetchone()[0]
+            count=c.execute("SELECT COUNT(*) FROM jitsi_participants WHERE call_id=? AND (state='joined' OR (?='mirotalk' AND state='joining')) AND updated>?",(call['id'] if call and call['state']=='active' else '',call['provider'] if call else '',time.time()-30)).fetchone()[0]
         return dict(ok=True,configured=self.configured(),deployment=self.settings['mode'],origin=self.embed_origin(),
                     call=call,participants=count,profile=self.s.profile(room),upload_policy=self.s.upload_policy(),auto_close=self.auto_close_snapshot(call),closure=self.closure_snapshot(call))
     async def set_mode(self,room,request:Request):
@@ -340,6 +351,25 @@ class JitsiService:
                     'features':{k:False for k in ('recording','livestreaming','transcription','outbound-call','inbound-call','sip-inbound-call','sip-outbound-call','file-upload')}}},
                     self.jaas_key,self.jaas_key_id)
                 with self.s.db() as c:c.execute('UPDATE jitsi_calls SET grant_expires=MAX(grant_expires,?) WHERE id=?',(expires,call['id']))
+            if call['provider']!='mirotalk':return grant
+        start_video=p.get('start_video',False)
+        if not isinstance(start_video,bool):raise HTTPException(422,'ux.invalid_mode')
+        # Never hold the Studio lock during external provider I/O.
+        try:
+            frame_url=await asyncio.to_thread(self.mirotalk.join_url,grant['origin'],call,name,start_video)
+        except Exception:
+            with self.s.db() as c:c.execute("UPDATE jitsi_participants SET state='failed' WHERE call_id=? AND identity=?",(call['id'],identity))
+            raise HTTPException(502,'ux.mirotalk_join_failed') from None
+        with self.s.lock:
+            self.auth(request,room)  # Invitation may have been revoked during the request.
+            current=self.latest(room)
+            if not current or current['id']!=call['id'] or current['revision']!=call['revision'] or current['state']!='active' or current['deadline']<=time.time():
+                raise HTTPException(409,'ux.call_changed')
+            with self.s.db() as c:
+                receipt=c.execute('SELECT digest FROM guest_consents WHERE owner=? AND room=?',(token['id'],room)).fetchone()
+            if not receipt or not hmac.compare_digest(receipt[0],self.s.consent_policy(room)['consent_digest']):
+                raise HTTPException(409,'ux.consent_changed')
+            grant['frame_url']=frame_url
             return grant
     async def report(self,room,call_id,request:Request):
         role,token=self.auth(request,room)
@@ -354,6 +384,7 @@ class JitsiService:
             if not result.rowcount:raise HTTPException(403)
         return {'ok':True}
     def remote_close(self,call):
+        if call['provider']=='mirotalk':return self.mirotalk.close(call['conference'])
         if call['provider']=='jaas':
             app_id=call['jaas_app_id']
             if not self.jaas_ready(app_id):raise RuntimeError('JaaS security configuration unavailable')
@@ -524,13 +555,15 @@ class JitsiService:
         def asset(name:str):
             if name not in ('call.js','admin.js'):raise HTTPException(404)
             return FileResponse(ROOT/name,media_type='application/javascript')
-        @app.on_event('startup')
-        async def start():self.task=asyncio.create_task(self.worker())
-        @app.on_event('shutdown')
+        async def start():
+            self.task=asyncio.create_task(self.worker())
         async def stop():
-            self.task.cancel()
-            try:await self.task
-            except asyncio.CancelledError:pass
+            task=getattr(self,'task',None)
+            if task is not None and not task.done():
+                task.cancel()
+                try:await task
+                except asyncio.CancelledError:pass
+        self.a['_register_lifecycle'](start, stop)
         return self
 
 def install(api,studio):return JitsiService(api,studio).bind()

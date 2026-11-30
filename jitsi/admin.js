@@ -11,11 +11,13 @@ function field(key,input,hint){
  if(number){const controls=el('div',undefined,{class:'num-wrap'});controls.append(input,el('span','s',{class:'unit'}));row.append(controls);}else row.append(input);
  return row;
 }
-const mode=el('select',undefined,{id:'jitsi-mode'});for(const k of ['off','public','self_hosted','jaas'])mode.append(el('option',t('deployment_'+k),{value:k}));
+const mode=el('select',undefined,{id:'jitsi-mode'});for(const k of ['off','public','self_hosted','jaas','mirotalk'])mode.append(el('option',t('deployment_'+k),{value:k}));
+const miroURL=el('input',undefined,{id:'mirotalk-url',type:'url',maxlength:'260',autocomplete:'off',spellcheck:'false'});
+const miroFields=field('mirotalk_url',miroURL,'mirotalk_url_hint');
 const url=el('input',undefined,{id:'jitsi-public-url',type:'url',maxlength:'260'}),appId=el('input',undefined,{id:'jitsi-jaas-app-id',type:'text',maxlength:'119',autocomplete:'off',spellcheck:'false',translate:'no','data-i18n-ignore':''});
 const publicFields=field('public_url',url,'public_hint'),jaasFields=field('jaas_app_id',appId,'jaas_app_hint');
 const empty=el('input',undefined,{id:'jitsi-empty-grace',type:'number',min:'0',max:'3600',step:'1'}),absence=el('input',undefined,{id:'jitsi-host-grace',type:'number',min:'0',max:'3600',step:'1'});
-grid.append(field('deployment',mode),jaasFields,publicFields,field('call_empty_grace',empty,'call_grace_hint'),field('call_host_grace',absence,'call_host_grace_hint'));
+grid.append(field('deployment',mode),jaasFields,publicFields,miroFields,field('call_empty_grace',empty,'call_grace_hint'),field('call_host_grace',absence,'call_host_grace_hint'));
 const saveButton=el('button',t('configuration_save'),{type:'submit',class:'btn btn-primary',id:'jitsi-save'}),hint=el('p','',{class:'sub'}),status=el('p',t('loading'),{class:'settings-status',role:'status','aria-live':'polite'}),actions=el('div',undefined,{class:'jitsi-actions'});
 actions.append(saveButton,status);form.append(grid,hint,actions);
 // Usage is a full separate statistics row, never a child of the App ID field.
@@ -29,25 +31,25 @@ const usagePanel=document.getElementById('jitsi-usage-panel'),usageSlot=document
 box.replaceChildren(el('h2',t('jitsi_settings')),form);
 if(usageSlot)usageSlot.replaceChildren(usage);else box.append(usage);
 function visible(){
- publicFields.hidden=mode.value!=='public';jaasFields.hidden=mode.value!=='jaas';
+ publicFields.hidden=mode.value!=='public';jaasFields.hidden=mode.value!=='jaas';miroFields.hidden=mode.value!=='mirotalk';miroURL.required=mode.value==='mirotalk';
  // Dashboard statistics describe the saved deployment, not an unsaved form draft.
  const showUsage=(usageSlot?saved?.mode:mode.value)==='jaas';
  usage.hidden=!showUsage;if(usagePanel)usagePanel.hidden=!showUsage;
- hint.textContent=t(mode.value==='off'?'jitsi_off':mode.value==='jaas'?'jaas_hint':mode.value==='self_hosted'?'self_hint':'public_hint');
+ hint.textContent=t(mode.value==='mirotalk'?'mirotalk_hint':mode.value==='off'?'jitsi_off':mode.value==='jaas'?'jaas_hint':mode.value==='self_hosted'?'self_hint':'public_hint');
 }
-function lock(value){busy=value;for(const n of [mode,url,appId,empty,absence,saveButton])n.disabled=value||!saved;usageReload.disabled=value||usageBusy;}
+function lock(value){busy=value;for(const n of [mode,url,miroURL,appId,empty,absence,saveButton])n.disabled=value||!saved;usageReload.disabled=value||usageBusy;}
 function changed(){appId.setAttribute('aria-invalid','false');status.textContent=t('unsaved_changes');visible();}
-for(const n of [mode,url,appId,empty,absence])n.addEventListener('change',changed);
+for(const n of [mode,url,miroURL,appId,empty,absence])n.addEventListener('change',changed);
 appId.addEventListener('input',changed);
-function apply(d){saved=d.settings;mode.value=saved.mode;url.value=saved.public_url;appId.value=saved.jaas_app_id||'';empty.value=saved.empty_room_grace_s??60;absence.value=saved.host_absence_grace_s??300;visible();status.textContent=d.active_sessions?t('settings_busy'):saved.mode==='jaas'&&!d.jaas_ready?t('jaas_incomplete'):saved.mode==='self_hosted'&&!d.self_hosted_ready?t('self_incomplete'):t('saved');if(saved.mode==='jaas')loadUsage();}
+function apply(d){saved=d.settings;mode.value=saved.mode;url.value=saved.public_url;miroURL.value=saved.mirotalk_url||'';appId.value=saved.jaas_app_id||'';empty.value=saved.empty_room_grace_s??60;absence.value=saved.host_absence_grace_s??300;visible();status.textContent=d.active_sessions?t('settings_busy'):saved.mode==='mirotalk'&&!d.mirotalk_ready?t('mirotalk_incomplete'):saved.mode==='jaas'&&!d.jaas_ready?t('jaas_incomplete'):saved.mode==='self_hosted'&&!d.self_hosted_ready?t('self_incomplete'):t('saved');if(saved.mode==='jaas')loadUsage();}
 function showError(e){const text=error(e);status.textContent=t('configuration_not_saved')+' '+text;PodcastUX.toast(text,'error');if(e.message.includes('app_id')||e.message==='ux.jaas_enter_app_id'){appId.setAttribute('aria-invalid','true');appId.focus();}}
 async function load(){if(busy)return;lock(true);try{apply(await request('/api/jitsi/settings'));}catch(e){showError(e);}finally{lock(false);if(!saved)saveButton.disabled=true;}}
-async function save(e){e?.preventDefault();if(busy||!saved)return;
+async function save(e){e?.preventDefault();if(busy||!saved||!form.reportValidity())return;
  const value=appId.value.trim();
  if(mode.value==='jaas'&&!value){showError(new Error('ux.jaas_enter_app_id'));return;}
  if(value.includes('/')){showError(new Error('ux.jaas_app_id_not_key'));return;}
  if(value&&!/^vpaas-magic-cookie-[a-zA-Z0-9_-]{1,100}$/.test(value)){showError(new Error('ux.invalid_jaas_app_id'));return;}
- const next={mode:mode.value,public_url:mode.value==='public'?url.value.trim():saved.public_url,jaas_app_id:value,empty_room_grace_s:Number(empty.value),host_absence_grace_s:Number(absence.value)};
+ const next={mode:mode.value,public_url:mode.value==='public'?url.value.trim():saved.public_url,mirotalk_url:miroURL.value.trim(),jaas_app_id:value,empty_room_grace_s:Number(empty.value),host_absence_grace_s:Number(absence.value)};
  lock(true);status.textContent=t('saving');
  try{apply(await request('/api/jitsi/settings',{method:'PUT',body:JSON.stringify(next)}));}
  catch(e){showError(e);/* Keep every draft field; never silently revert the deployment. */}

@@ -1,31 +1,10 @@
 """
-Open Podcast Studio - self-hosted remote podcast recording
----------------------------------------------------------
-Receives browser audio/video chunks, builds separate WAV tracks and session
-MP3 mixdowns, and protects Host/Admin pages with signed session cookies.
-Guests join through cryptographically random invitation links.
+Open Podcast Studio - self-hosted remote podcast recording.
 
-Initial setup:
-    1. Install the dependencies described in README.md, including FFmpeg.
-       Keep the HTML pages beside server.py and de.json/en.json in locale/.
-    2. Optionally set DATA_DIR to a writable, persistent data directory.
-    3. Run: python server.py
-    4. Open http://localhost:8000/ and sign in with CHANGEME!
-    5. Immediately set DIFFERENT admin and host passwords in the Admin panel
-       before making the application accessible to others.
-
-On first startup, a cryptographically random session secret is generated and
-saved as DATA_DIR/session_secret (owner-only permissions on POSIX). Subsequent
-starts reuse it. An explicit SESSION_SECRET environment variable (or .env with
-python-dotenv installed) takes precedence. Persist the data directory across
-container replacements; do not delete or publish session_secret.
-
-Both roles initially use CHANGEME! unless DEFAULT_ADMIN_PASSWORD and/or
-DEFAULT_HOST_PASSWORD are set before first startup. Identical passwords resolve
-to admin because admin is checked first. Password hashes are created in
-auth.json; later environment changes do not replace existing passwords.
-ADMIN_PASSWORD_HASH in .env is NOT used. Change passwords in the Admin panel.
-Use HTTPS and review access controls before a public deployment.
+Authentication: named local users (Argon2) and Authlib OpenID Connect.
+New installations create a random one-time Argon2 admin password and print it
+once to the server console. Legacy auth.json files are ignored, never imported.
+Persist DATA_DIR, keep it private and use HTTPS for public deployments.
 """
 
 import asyncio
@@ -43,6 +22,7 @@ import tempfile
 import wave
 import zipfile
 import io
+from contextlib import asynccontextmanager, contextmanager
 from html import escape as html_escape, unescape as html_unescape
 from html.parser import HTMLParser
 from json import dumps as json_dumps
@@ -58,21 +38,13 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
 # Optionale Abhaengigkeiten
 # ---------------------------------------------------------------------------
 try:
-    import bcrypt as _bcrypt_impl
-    class PasswordHash:
-        @staticmethod
-        def hash(value):
-            return _bcrypt_impl.hashpw(value.encode(), _bcrypt_impl.gensalt()).decode()
-        @staticmethod
-        def verify(value, encoded):
-            return _bcrypt_impl.checkpw(value.encode(), encoded.encode())
-    _bcrypt=PasswordHash
-    _HAVE_BCRYPT=True
+    import bcrypt as _bcrypt_impl  # Used only to upgrade existing legacy hashes.
+    _HAVE_BCRYPT = True
 except ImportError:
-    _HAVE_BCRYPT=False
+    _HAVE_BCRYPT = False
 
 try:
-    from itsdangerous import BadSignature, SignatureExpired, TimestampSigner
+    from itsdangerous import TimestampSigner
     _HAVE_ITSDANGEROUS = True
 except ImportError:
     _HAVE_ITSDANGEROUS = False
@@ -100,11 +72,8 @@ _check_deps()
 # ---------------------------------------------------------------------------
 # Konfiguration
 # ---------------------------------------------------------------------------
-# Passwoerter werden NICHT mehr direkt als Hash in der .env gehalten, sondern
-# in auth.json verwaltet (editierbar per Admin-Panel, Feature 2). Die .env
-# liefert nur noch das STANDARD-Passwort (Feature 14) fuer die Erstinstallation.
-DEFAULT_ADMIN_PASSWORD: str = os.environ.get("DEFAULT_ADMIN_PASSWORD", "CHANGEME!")
-DEFAULT_HOST_PASSWORD:  str = os.environ.get("DEFAULT_HOST_PASSWORD",  "CHANGEME!")
+# Authentication state is managed in auth.sqlite3. No password is read from
+# environment variables or legacy auth.json during first-run initialization.
 SESSION_SECRET: str      = os.environ.get("SESSION_SECRET", "")
 SESSION_MAX_AGE: int     = int(os.environ.get("SESSION_MAX_AGE_HOURS", "12")) * 3600
 
@@ -115,82 +84,8 @@ CONFIG_PATH = None  # wird nach BASE-Definition gesetzt
 COOKIE_NAME = "ps_session"  # Use a dedicated application origin.
 
 
-# ---------------------------------------------------------------------------
-# Auth-Store (auth.json) -- Feature 2, 13, 14
-# ---------------------------------------------------------------------------
-# Zwei Rollen:
-#   - admin: sieht Admin-Panel + Host-Studio (Vollzugriff)
-#   - host : sieht NUR die Raum-Eingabemaske + Host-Studio (kein Admin-Panel)
-# Passwoerter werden als bcrypt-Hash in auth.json gespeichert und sind
-# ueber das Admin-Panel zuruecksetzbar -- ohne .env-Edit / Neustart.
-AUTH_PATH = None  # nach BASE gesetzt
-_AUTH_LOCK = threading.RLock()
-
-
-def _hash_pw(pw: str) -> str:
-    return _bcrypt.hash(pw)
-
-
-def _auth_load() -> dict:
-    # Fail closed for a corrupt existing store; never reset credentials silently.
-    with _AUTH_LOCK:
-        if AUTH_PATH and AUTH_PATH.exists():
-            data = json.loads(AUTH_PATH.read_text())
-            if not all(isinstance(data.get(k), str) and data[k] for k in ("admin_hash", "host_hash")):
-                raise RuntimeError("Invalid credential store; restore its backup")
-            return data
-        data = {"admin_hash": _hash_pw(DEFAULT_ADMIN_PASSWORD), "host_hash": _hash_pw(DEFAULT_HOST_PASSWORD)}
-        _auth_save(data)
-        return data
-
-
-def _auth_save(data: dict):
-    if AUTH_PATH is None:
-        return
-    with _AUTH_LOCK:
-        fd, temporary = tempfile.mkstemp(prefix=".auth-", dir=AUTH_PATH.parent)
-        try:
-            with os.fdopen(fd, "w") as out:
-                json.dump(data, out, indent=2)
-                out.flush()
-                os.fsync(out.fileno())
-            os.replace(temporary, AUTH_PATH)
-        finally:
-            if os.path.exists(temporary): os.unlink(temporary)
-
-
-def _check_password(pw: str) -> str | None:
-    """Gibt die Rolle ('admin'|'host') zurueck oder None bei falschem Passwort."""
-    data = _auth_load()
-    try:
-        if _bcrypt.verify(pw, data["admin_hash"]):
-            return "admin"
-    except Exception:
-        pass
-    try:
-        if _bcrypt.verify(pw, data["host_hash"]):
-            return "host"
-    except Exception:
-        pass
-    return None
-
-
-def _set_password(role: str, new_pw: str):
-    if role not in ("admin", "host"):
-        raise HTTPException(400, "Invalid password role")
-    if not new_pw or len(new_pw) < 4:
-        raise HTTPException(400, "Password must contain at least 4 characters")
-    if len(new_pw.encode()) > 72:
-        raise HTTPException(422,"ux.password_too_long")
-    new_hash = _hash_pw(new_pw)
-    # The entire read/modify/atomic-write transaction is serialized, not just write().
-    with _AUTH_LOCK:
-        data = _auth_load()
-        other = "host" if role == "admin" else "admin"
-        if _bcrypt.verify(new_pw, data[other + "_hash"]):
-            raise HTTPException(409, "ux.password_distinct")
-        data[role + "_hash"] = new_hash
-        _auth_save(data)
+# Identity store: migrations, permissions and revocable sessions are centralized.
+from auth_store import AuthStore
 
 
 # ---------------------------------------------------------------------------
@@ -219,7 +114,6 @@ UPLOADS.mkdir(parents=True, exist_ok=True)
 BRANDING_DIR = DATA_DIR / "branding"
 BRANDING_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_PATH = DATA_DIR / "config.json"
-AUTH_PATH   = DATA_DIR / "auth.json"
 
 
 def _load_session_secret(data_dir: Path, configured: str = "") -> str:
@@ -254,7 +148,7 @@ def _load_session_secret(data_dir: Path, configured: str = "") -> str:
 
 SESSION_SECRET = _load_session_secret(DATA_DIR, SESSION_SECRET)
 _SIGNER = TimestampSigner(SESSION_SECRET, salt="podcast-session")
-_auth_load()  # Initialize first-install credentials before accepting requests.
+AUTH = AuthStore(DATA_DIR / "auth.sqlite3", secret_key=SESSION_SECRET)
 
 # ---------------------------------------------------------------------------
 # Persistente Konfiguration (config.json)
@@ -392,9 +286,12 @@ START_LEAD_SECONDS = 5.0
 PRESENCE_TICK = 2.0
 
 _LOGIN_ATTEMPTS: dict[str, list[float]] = {}
-_LOGIN_LOCK      = threading.Lock()
-LOGIN_MAX_ATTEMPTS   = 5
+_LOGIN_LOCK = threading.Lock()
+_LOGIN_LAST_PRUNE = 0.0
+LOGIN_MAX_ATTEMPTS = 5
 LOGIN_WINDOW_SECONDS = 60
+LOGIN_MAX_IPS = 20000
+LOGIN_PRUNE_INTERVAL = 30
 
 # ---------------------------------------------------------------------------
 # SQLite – Token-Datenbank
@@ -403,10 +300,16 @@ DB_PATH = DATA_DIR / "tokens.db"
 _DB_LOCK = threading.Lock()
 
 
-def _db_conn() -> sqlite3.Connection:
+@contextmanager
+def _db_conn():
+    """Yield a transactional SQLite connection and always close its descriptor."""
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        conn.row_factory = sqlite3.Row
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def _init_db():
@@ -860,191 +763,128 @@ def _token_revoke(token_id: str) -> bool:
 
 
 
+_MARKER_WRITE_LOCK = threading.Lock()
+_MARKER_COPY_BLOCK = 1024 * 1024
+MARKER_MAX_PER_WAV = 5000
+
+
 def _wav_add_markers(wav_path: Path, markers: list[dict]):
-    """Feature 7: Schreibt Marker in WAV.
+    """Replace RIFF cue/label chunks by streaming the WAV through a temp file."""
+    import stat
+    import struct
 
-    Fuer Adobe Audition sind klassische RIFF-WAV Marker am verlaesslichsten:
-    - 'cue ' Chunk (Positions)
-    - optional 'LIST'/'adtl' mit 'labl' Subchunks (Labels)
+    if len(markers) > MARKER_MAX_PER_WAV:
+        raise ValueError("too many markers for one WAV")
+    ordered = sorted(markers, key=lambda m: max(0, int(m.get("offset_ms") or 0)))
 
-    Erwartet markers mit offset_ms/kind/note.
-    """
-    try:
-        if not markers:
-            return
-        import struct
+    def chunk(cid: bytes, payload: bytes) -> bytes:
+        return cid + struct.pack("<I", len(payload)) + payload + (b"\0" if len(payload) & 1 else b"")
 
-        data = wav_path.read_bytes()
-        if data[0:4] != b'RIFF' or data[8:12] != b'WAVE':
-            return
+    cue_entries = []
+    label_entries = []
+    with _MARKER_WRITE_LOCK, wav_path.open("rb") as source:
+        file_size = os.fstat(source.fileno()).st_size
+        header = source.read(12)
+        if len(header) != 12 or header[:4] != b"RIFF" or header[8:] != b"WAVE":
+            return False
+        riff_end = struct.unpack("<I", header[4:8])[0] + 8
+        if riff_end != file_size:
+            raise ValueError("unsupported or truncated RIFF length")
 
-        # Parse fmt  + data chunk offset to convert ms->sample frames
-        # Minimal RIFF scan
-        riff_size = struct.unpack('<I', data[4:8])[0]
+        sample_rate = 0
+        block_align = 0
+        data_size = None
         pos = 12
-        fmt = None
-        data_chunk_found = False
-        data_chunk_size = None
-        while pos + 8 <= len(data):
-            cid = data[pos:pos+4]
-            csz = struct.unpack('<I', data[pos+4:pos+8])[0]
-            cdata = pos + 8
-            if cid == b'fmt ':
-                if csz >= 16:
-                    wFormatTag, nChannels, nSamplesPerSec, nAvgBytesPerSec, nBlockAlign, wBitsPerSample = struct.unpack('<HHIIHH', data[cdata:cdata+16])
-                    fmt = {
-                        'channels': nChannels,
-                        'sr': nSamplesPerSec,
-                        'blockAlign': nBlockAlign,
-                        'bps': wBitsPerSample,
-                    }
-            if cid == b'data':
-                data_chunk_found = True
-                data_chunk_size = csz
-                break
-            pos = cdata + csz
-            if csz % 2 == 1:
-                pos += 1
+        while pos < riff_end:
+            source.seek(pos)
+            raw = source.read(8)
+            if len(raw) != 8:
+                raise ValueError("truncated RIFF chunk header")
+            cid, size = raw[:4], struct.unpack("<I", raw[4:])[0]
+            payload = pos + 8
+            end = payload + size + (size & 1)
+            if end > riff_end:
+                raise ValueError("RIFF chunk exceeds file boundary")
+            if cid == b"fmt " and size >= 16:
+                fmt = source.read(16)
+                fmt_values = struct.unpack("<HHIIHH", fmt)
+                sample_rate = fmt_values[2]
+                block_align = fmt_values[4]
+            elif cid == b"data":
+                data_size = size
+            pos = end
+        if not sample_rate or not block_align or data_size is None:
+            return False
+        if data_size % block_align:
+            raise ValueError("WAV data chunk ends mid-frame")
+        frames = data_size // block_align
+        for cue_id, marker in enumerate(ordered, start=1):
+            offset_ms = max(0, int(marker.get("offset_ms") or 0))
+            sample_offset = min(frames, int(round(offset_ms * sample_rate / 1000.0)))
+            cue_entries.append(struct.pack("<II4sIII", cue_id, sample_offset, b"data", 0, 0, sample_offset))
+            kind = str(marker.get("kind") or "")[:40]
+            note = str(marker.get("note") or "")[:200]
+            label = (kind + (": " if note else "") + note).strip() or kind or "marker"
+            label_payload = struct.pack("<I", cue_id) + label.encode("utf-8", errors="replace") + b"\0"
+            label_entries.append(chunk(b"labl", label_payload))
+        marker_chunks = b""
+        if cue_entries:
+            marker_chunks = chunk(b"cue ", struct.pack("<I", len(cue_entries)) + b"".join(cue_entries))
+            marker_chunks += chunk(b"LIST", b"adtl" + b"".join(label_entries))
 
-        if not fmt or not data_chunk_found:
-            return
-
-        sr = int(fmt['sr'] or 48000)
-
-        # Build cue points (sample offset in frames)
-        # Sort by offset
-        ms_sorted = sorted(markers, key=lambda m: int(m.get('offset_ms') or 0))
-
-        def pack_chunk(cid: bytes, payload: bytes) -> bytes:
-            # chunk header + payload + pad
-            out = cid + struct.pack('<I', len(payload)) + payload
-            if len(payload) % 2 == 1:
-                out += b''
-            return out
-
-        cue_entries = []
-        labl_entries = []
-        for i, m in enumerate(ms_sorted, start=1):
-            ms = int(m.get('offset_ms') or 0)
-            sample_offset = int(round(ms * sr / 1000.0))
-            cue_id = i
-            # cue point structure (24 bytes)
-            # dwName, dwPosition, fccChunk('data'), dwChunkStart(0), dwBlockStart(0), dwSampleOffset
-            cue_entries.append(struct.pack('<II4sIII', cue_id, sample_offset, b'data', 0, 0, sample_offset))
-
-            kind = str(m.get('kind') or '')
-            note = str(m.get('note') or '')
-            label = (kind + (': ' if note else '') + note).strip() or kind or 'marker'
-            label_b = label.encode('utf-8', errors='ignore') + b''
-            labl_payload = struct.pack('<I', cue_id) + label_b
-            if len(labl_payload) % 2 == 1:
-                labl_payload += b''
-            labl_entries.append(b'labl' + struct.pack('<I', len(labl_payload)) + labl_payload)
-
-        cue_payload = struct.pack('<I', len(cue_entries)) + b''.join(cue_entries)
-        cue_chunk = pack_chunk(b'cue ', cue_payload)
-
-        adtl_payload = b'adtl' + b''.join(labl_entries)
-        list_chunk = pack_chunk(b'LIST', adtl_payload)
-
-        # Append chunks at end of RIFF
-        new_data = data + cue_chunk + list_chunk
-        new_riff_size = riff_size + len(cue_chunk) + len(list_chunk)
-        new_data = new_data[0:4] + struct.pack('<I', new_riff_size) + new_data[8:]
-        wav_path.write_bytes(new_data)
-    except Exception as e:
-        print('[markers] WAV marker write failed:', e)
-
-# ---------------------------------------------------------------------------
-# Audio-Hilfsfunktionen
-# ---------------------------------------------------------------------------
-
-def _write_wav_from_pcm(chunks, dest_dir, sample_rate, channels,
-                        target_frames: int | None = None):
-    wav_path = dest_dir / "full.wav"
-    frame_bytes = SAMPLE_WIDTH * channels
-    written = 0
-    with wave.open(str(wav_path), "wb") as w:
-        w.setnchannels(channels)
-        w.setsampwidth(SAMPLE_WIDTH)
-        w.setframerate(sample_rate)
-        for c in chunks:
-            raw = c.read_bytes()
-            if target_frames is not None:
-                remaining = max(0, target_frames - written)
-                raw = raw[:remaining * frame_bytes]
-            if raw:
-                w.writeframes(raw)
-                written += len(raw) // frame_bytes
-            if target_frames is not None and written >= target_frames:
-                break
-        if target_frames is not None and written < target_frames:
-            w.writeframes(b"\x00" * ((target_frames - written) * frame_bytes))
-    if not wav_path.exists() or wav_path.stat().st_size <= 44:
-        raise HTTPException(500, "WAV-Erzeugung fehlgeschlagen (keine PCM-Daten)")
-    return wav_path
-
-
-def _target_recording_frames(room: str, session: str, sample_rate: int) -> int | None:
-    """Gemeinsamer Audio-Endpunkt aus der Server-Zeitachse."""
-    try:
-        with _DB_LOCK, _db_conn() as conn:
-            row = conn.execute(
-                "SELECT start_at, stop_at FROM recording_sessions WHERE room=? AND session=?",
-                (room, session)).fetchone()
-        if not row or row["start_at"] is None or row["stop_at"] is None:
-            return None
-        duration_ms = max(0, int(row["stop_at"]) - int(row["start_at"]))
-        return max(1, int(round(duration_ms * sample_rate / 1000.0)))
-    except Exception:
-        return None
-
-
-def _transcode_webm_to_wav(chunks, dest_dir):
-    tmp_webm = dest_dir / "_concat.webm"
-    with tmp_webm.open("wb") as out:
-        for c in chunks:
-            out.write(c.read_bytes())
-    wav_path = dest_dir / "full.wav"
-    cmd = [FFMPEG, "-y", "-fflags", "+genpts", "-i", str(tmp_webm),
-           "-vn", "-acodec", "pcm_s16le", "-ar", str(DEFAULT_SAMPLE_RATE),
-           "-ac", "2", str(wav_path)]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0 or not wav_path.exists():
+        fd, tmp_name = tempfile.mkstemp(prefix=".markers-", suffix=".wav", dir=wav_path.parent)
+        temporary = None
         try:
-            tmp_webm.unlink()
-        except OSError:
-            pass
-        raise HTTPException(500, "ffmpeg-Transkodierung fehlgeschlagen: "
-                            + (proc.stderr or "")[-800:])
-    return wav_path, tmp_webm
-
-
-def _maybe_make_mp4(tmp_webm, dest_dir):
-    """Feature 9: Video-Route neu validieren + H.264-Fallback.
-    Versucht aus der zusammengefuegten WebM eine breit kompatible MP4
-    (H.264/AAC) zu erzeugen. Schlaegt das fehl (z.B. kein Video-Track),
-    wird still uebersprungen -- Audio bleibt unberuehrt.
-    """
-    if not tmp_webm or not tmp_webm.exists():
-        return None
-    # Pruefen, ob ueberhaupt ein Video-Stream vorhanden ist.
-    probe = subprocess.run(
-        [FFMPEG, "-i", str(tmp_webm)], capture_output=True, text=True)
-    if "Video:" not in (probe.stderr or ""):
-        return None
-    mp4_path = dest_dir / "full.mp4"
-    cmd = [FFMPEG, "-y", "-fflags", "+genpts", "-i", str(tmp_webm),
-           "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-           "-movflags", "+faststart", "-c:a", "aac", "-b:a", "192k",
-           str(mp4_path)]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0 or not mp4_path.exists():
-        print("[video] H.264-Transkodierung fehlgeschlagen:",
-              (proc.stderr or "")[-300:])
-        return None
-    return mp4_path
-
+            temporary = Path(tmp_name)
+            output = os.fdopen(fd, "wb")
+            fd = -1  # ownership transferred to the file object
+            with output:
+                output.write(b"RIFF\0\0\0\0WAVE")
+                source.seek(12)
+                pos = 12
+                while pos < riff_end:
+                    source.seek(pos)
+                    raw = source.read(8)
+                    cid, size = raw[:4], struct.unpack("<I", raw[4:])[0]
+                    payload = pos + 8
+                    end = payload + size + (size & 1)
+                    is_old_marker = cid == b"cue "
+                    if cid == b"LIST" and size >= 4:
+                        source.seek(payload)
+                        is_old_marker = source.read(4) == b"adtl"
+                    if not is_old_marker:
+                        source.seek(pos)
+                        output.write(source.read(8))
+                        source.seek(payload)
+                        remaining = size + (size & 1)
+                        while remaining:
+                            block = source.read(min(_MARKER_COPY_BLOCK, remaining))
+                            if not block:
+                                raise ValueError("truncated RIFF chunk payload")
+                            output.write(block)
+                            remaining -= len(block)
+                    pos = end
+                output.write(marker_chunks)
+                new_size = output.tell() - 8
+                if new_size > 0xFFFFFFFF:
+                    raise ValueError("RIFF output exceeds 4 GiB")
+                output.seek(4)
+                output.write(struct.pack("<I", new_size))
+                output.flush()
+                os.fsync(output.fileno())
+            os.chmod(temporary, stat.S_IMODE(wav_path.stat().st_mode))
+            os.replace(temporary, wav_path)
+            return True
+        finally:
+            if fd >= 0:
+                try:os.close(fd)
+                except OSError:pass
+            if temporary is not None:
+                try:temporary.unlink(missing_ok=True)
+                except OSError:pass
+            else:
+                try:os.unlink(tmp_name)
+                except OSError:pass
 
 def _session_wavs(room: str, session: str) -> list[tuple[str, Path]]:
     """Liefert alle fertigen Gast-WAVs einer Session, stabil nach Gast sortiert."""
@@ -1069,47 +909,87 @@ def _mixdown_path(room: str, session: str) -> Path:
     return DATA_DIR / "mixdowns" / room / session / "mixdown.mp3"
 
 
+_MIXDOWN_SEMAPHORE = threading.BoundedSemaphore(2)
+MIXDOWN_TIMEOUT_SECONDS = 1800
+
+
 def _ensure_session_mixdown(room: str, session: str, force: bool = False) -> Path | None:
-    """Erzeugt bzw. aktualisiert den MP3-Mixdown aller Gastspuren einer Session.
-
-    Der Mix wird atomar ersetzt. Dadurch kann der Host nie eine halb geschriebene
-    MP3 abrufen, waehrend ein weiterer Gast gerade fertig wird.
-    """
-    wavs = _session_wavs(room, session)
-    if not wavs:
-        return None
-    dest = _mixdown_path(room, session)
-    newest_wav = max(p.stat().st_mtime for _, p in wavs)
-    if (not force and dest.exists() and dest.stat().st_size > 0
-            and dest.stat().st_mtime >= newest_wav):
-        return dest
-
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name("mixdown.tmp.mp3")
-    cmd = [FFMPEG, "-y"]
-    for _, wav in wavs:
-        cmd += ["-i", str(wav)]
-    if len(wavs) == 1:
-        cmd += ["-map", "0:a:0", "-vn", "-codec:a", "libmp3lame", "-b:a", "192k", str(tmp)]
-    else:
-        inputs = "".join(f"[{i}:a:0]" for i in range(len(wavs)))
-        graph = f"{inputs}amix=inputs={len(wavs)}:duration=longest:dropout_transition=0:normalize=1[mix]"
-        cmd += ["-filter_complex", graph, "-map", "[mix]", "-vn",
-                "-codec:a", "libmp3lame", "-b:a", "192k", str(tmp)]
+    """Create/update a mixdown with bounded process concurrency and disk-backed output."""
+    tmp = None
+    acquired = False
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-    except OSError as exc:
-        print("[mixdown] FFmpeg konnte nicht gestartet werden:", exc)
-        return None
-    if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+        wavs = _session_wavs(room, session)
+        if not wavs:
+            return None
+        dest = _mixdown_path(room, session)
+        snapshot = []
+        for guest, path in wavs:
+            stat_result = path.stat()
+            snapshot.append((guest, path, stat_result.st_size, stat_result.st_mtime_ns))
+        newest_wav_ns = max(item[3] for item in snapshot)
+        if (not force and dest.is_file() and dest.stat().st_size > 0
+                and dest.stat().st_mtime_ns >= newest_wav_ns):
+            return dest
+        if not _MIXDOWN_SEMAPHORE.acquire(blocking=False):
+            return None
+        acquired = True
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".mixdown-", suffix=".tmp.mp3", dir=dest.parent)
+        tmp = Path(tmp_name)
         try:
-            tmp.unlink()
-        except OSError:
-            pass
-        print("[mixdown] Fehler:", (proc.stderr or "")[-800:])
+            with os.fdopen(fd, "wb"):
+                pass
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        cmd = [FFMPEG, "-hide_banner", "-nostdin", "-v", "error", "-y",
+               "-filter_complex_threads", "1"]
+        for _, path, _, _ in snapshot:
+            cmd += ["-i", str(path)]
+        if len(snapshot) == 1:
+            cmd += ["-map", "0:a:0", "-vn", "-codec:a", "libmp3lame", "-b:a", "192k", str(tmp)]
+        else:
+            inputs = "".join(f"[{i}:a:0]" for i in range(len(snapshot)))
+            graph = f"{inputs}amix=inputs={len(snapshot)}:duration=longest:dropout_transition=0:normalize=1[mix]"
+            cmd += ["-filter_complex", graph, "-map", "[mix]", "-vn",
+                    "-codec:a", "libmp3lame", "-b:a", "192k", str(tmp)]
+        try:
+            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=MIXDOWN_TIMEOUT_SECONDS, check=False)
+        except subprocess.TimeoutExpired:
+            print("[mixdown] FFmpeg-Zeitlimit erreicht")
+            return None
+        except OSError as exc:
+            print("[mixdown] FFmpeg konnte nicht gestartet werden:", exc)
+            return None
+        if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+            print("[mixdown] FFmpeg fehlgeschlagen (keine Ausgabe erzeugt)")
+            return None
+        current = _session_wavs(room, session)
+        current_snapshot = []
+        for guest, path in current:
+            stat_result = path.stat()
+            current_snapshot.append((guest, path, stat_result.st_size, stat_result.st_mtime_ns))
+        if current_snapshot != snapshot:
+            print("[mixdown] Quelldateien änderten sich während der Erzeugung; Ausgabe verworfen")
+            return None
+        os.replace(tmp, dest)
+        return dest
+    except OSError as exc:
+        print("[mixdown] Dateioperation fehlgeschlagen:", exc)
         return None
-    os.replace(tmp, dest)
-    return dest
+    finally:
+        if acquired:
+            _MIXDOWN_SEMAPHORE.release()
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def safe(*parts):
@@ -1129,30 +1009,36 @@ def check_ident(*parts):
 # Session / Auth
 # ---------------------------------------------------------------------------
 
-def _make_session_cookie(role: str = "admin") -> str:
-    # Rolle ist im signierten Cookie hinterlegt: "role:admin" | "role:host"
-    return _SIGNER.sign(f"role:{role}").decode()
+def _make_session_cookie(user_id: str) -> str:
+    """Issue an opaque, revocable user session; role-only cookies are rejected."""
+    return AUTH.create_session(user_id, SESSION_MAX_AGE)
 
 
 def _session_role(token: str) -> str | None:
-    """Gibt die Rolle des gueltigen Cookies zurueck, sonst None."""
-    try:
-        raw = _SIGNER.unsign(token, max_age=SESSION_MAX_AGE).decode()
-    except Exception:
-        return None
-    if raw == "authenticated":      # Abwaertskompatibel zu alten Cookies
-        return "admin"
-    if raw.startswith("role:"):
-        r = raw.split(":", 1)[1]
-        return r if r in ("admin", "host") else None
-    return None
+    user = AUTH.session_user(token)
+    return user["role"] if user else None
 
 
 def _check_rate_limit(ip: str) -> bool:
-    now = time.time()
+    global _LOGIN_LAST_PRUNE
+    now = time.monotonic()
     with _LOGIN_LOCK:
-        attempts = [t for t in _LOGIN_ATTEMPTS.get(ip, [])
-                    if now - t < LOGIN_WINDOW_SECONDS]
+        if now - _LOGIN_LAST_PRUNE >= LOGIN_PRUNE_INTERVAL:
+            cutoff = now - LOGIN_WINDOW_SECONDS
+            expired = [key for key, stamps in _LOGIN_ATTEMPTS.items()
+                       if not stamps or stamps[-1] <= cutoff]
+            for key in expired:
+                _LOGIN_ATTEMPTS.pop(key, None)
+            _LOGIN_LAST_PRUNE = now
+        attempts = _LOGIN_ATTEMPTS.get(ip)
+        if attempts is None:
+            # Never evict a still-active bucket: that would let attackers
+            # bypass the per-IP limit by cycling source addresses.
+            if len(_LOGIN_ATTEMPTS) >= LOGIN_MAX_IPS:
+                return False
+            attempts = []
+        attempts = [stamp for stamp in attempts
+                    if now - stamp < LOGIN_WINDOW_SECONDS]
         if len(attempts) >= LOGIN_MAX_ATTEMPTS:
             _LOGIN_ATTEMPTS[ip] = attempts
             return False
@@ -1774,45 +1660,35 @@ def _build_status(room: str) -> dict:
 # ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
-app = FastAPI()
+_LIFESPAN_STARTUP = []
+_LIFESPAN_SHUTDOWN = []
+
+
+def _register_lifecycle(startup, shutdown):
+    """Register application lifecycle handlers without deprecated on_event."""
+    _LIFESPAN_STARTUP.append(startup)
+    _LIFESPAN_SHUTDOWN.append(shutdown)
+
+
+@asynccontextmanager
+async def _app_lifespan(app):
+    started = []
+    try:
+        for handler in _LIFESPAN_STARTUP:
+            await handler()
+            started.append(handler)
+        yield
+    finally:
+        for handler in reversed(started):
+            await _LIFESPAN_SHUTDOWN[_LIFESPAN_STARTUP.index(handler)]()
+
+
+app = FastAPI(lifespan=_app_lifespan)
 
 
 # ── Login / Logout ──────────────────────────────────────────────────────────
 
-@app.get("/login")
-def login_page():
-    return _render_page("login.html")
-
-
-@app.post("/login")
-async def login(request: Request):
-    client_ip = request.client.host if request.client else "unknown"
-    if not _check_rate_limit(client_ip):
-        return JSONResponse(
-            {"ok": False, "error": "Zu viele Anmeldeversuche. Bitte warte eine Minute."},
-            status_code=429)
-    try:
-        form     = await request.form()
-        password = str(form.get("password", ""))
-    except Exception:
-        return JSONResponse({"ok": False, "error": "Ungueltige Anfrage."}, status_code=400)
-
-    role = _check_password(password)
-    if role is None:
-        return JSONResponse({"ok": False, "error": "Falsches Passwort."}, status_code=401)
-
-    resp = JSONResponse({"ok": True, "redirect": "/", "role": role})
-    resp.set_cookie(key=COOKIE_NAME, value=_make_session_cookie(role),
-                    max_age=SESSION_MAX_AGE, httponly=True,
-                    samesite="strict", secure=False, path="/")
-    return resp
-
-
-@app.post("/logout")
-def logout():
-    resp = JSONResponse({"ok": True})
-    resp.delete_cookie(key=COOKIE_NAME, path="/")
-    return resp
+# Login, logout and OIDC routes are installed by auth_routes below.
 
 
 # ── Geschuetzte Seiten ───────────────────────────────────────────────────────
@@ -1821,11 +1697,6 @@ def logout():
 @app.get("/index.html")
 def index(_auth=Depends(require_auth)):
     return _render_page("index.html")
-
-
-@app.get("/me")
-def whoami(role: str = Depends(require_auth)):
-    return {"ok": True, "role": role}
 
 
 # ---------------------------------------------------------------------------
@@ -3653,9 +3524,9 @@ async def host_apply_markers(room: str, request: Request, _role=Depends(require_
         payload = await request.json()
     except Exception:
         payload = {}
-    session = str(payload.get("session") or "")[:40]
-    if not session:
-        raise HTTPException(400, "session fehlt")
+    session = str(payload.get("session") or "")
+    if not session or len(session) > 40 or not SAFE.fullmatch(session):
+        raise HTTPException(400, "Ungueltige Session")
 
     markers = _marker_list(room, session)
 
@@ -3671,16 +3542,17 @@ async def host_apply_markers(room: str, request: Request, _role=Depends(require_
         wav_path = sess_dir / "full.wav"
         if wav_path.exists() and wav_path.stat().st_size > 44:
             try:
-                _wav_add_markers(wav_path, markers)
-                updated.append(str(wav_path.relative_to(BASE)))
+                applied = await asyncio.to_thread(_wav_add_markers, wav_path, markers)
+                if applied:
+                    updated.append(str(wav_path.relative_to(UPLOADS)))
             except Exception as e:
                 print("[markers] apply failed:", e)
 
     if not updated:
         raise HTTPException(404, "Keine full.wav für diese Session gefunden")
 
-    # Marker veraendern die WAV-Dateien; deshalb den abgeleiteten Mixdown erneuern.
-    _ensure_session_mixdown(room, session, force=True)
+    # Der Mixdown wird beim naechsten Abruf anhand der WAV-Zeitstempel erneuert.
+    # Kein langer FFmpeg-Lauf im Async-Handler und kein blockierter Event-Loop.
     await _broadcast_host_status(room)
     return {"ok": True, "room": room, "session": session, "markers": len(markers), "wavs": updated}
 
@@ -3899,19 +3771,7 @@ async def admin_config_set(request: Request, _auth=Depends(require_admin)):
 
 # ── Admin: Passwort-Reset (Feature 2 + 13) ───────────────────────────────────
 
-@app.post("/admin/password")
-async def admin_set_password(request: Request, _role=Depends(require_admin)):
-    """Admin kann Admin- UND Host-Passwort zuruecksetzen.
-    Body: { role: 'admin'|'host', new_password: str }
-    """
-    try:
-        payload = await request.json()
-    except Exception:
-        payload = {}
-    target = str(payload.get("role", ""))
-    new_pw = str(payload.get("new_password", ""))
-    await asyncio.to_thread(_set_password, target, new_pw)
-    return {"ok": True, "role": target}
+# Named-user password administration is installed by auth_routes below.
 
 
 # ── Admin: Einzelne Aufnahme loeschen (Feature 3) ────────────────────────────
@@ -4609,15 +4469,24 @@ def sessions(role=Depends(require_auth)):
         if row['quality_report'] and row['quality_report'].get('files'):
             row['size_mb']=round(sum(f.get('bytes',0) for f in row['quality_report']['files'].values())/1024/1024,2)
 
-    # Alte Sessions bekommen ihren Mixdown beim ersten Listenabruf nachtraeglich.
+    # Mixdowns werden nicht beim Listen der Sessions erzeugt: Die MP3-Route
+    # erstellt sie bei Bedarf erst beim Abruf. Verfügbarkeit (WAV-Quelle)
+    # und bereits vorhandene MP3-Datei sind getrennte Zustände.
     mix_state = {}
     for room_name, session_name in session_keys:
-        path = _ensure_session_mixdown(room_name, session_name)
-        mix_state[(room_name, session_name)] = bool(path and path.exists())
+        available = True
+        try:
+            mix_path = _mixdown_path(room_name, session_name)
+            exists = mix_path.is_file() and mix_path.stat().st_size > 0
+        except OSError:
+            exists = False
+        mix_state[(room_name, session_name)] = (available, exists)
     for row in out:
-        row["has_mixdown"] = mix_state.get((row["room"], row["session"]), False)
+        available, exists = mix_state.get((row["room"], row["session"]), (False, False))
+        row["mixdown_available"] = available
+        row["has_mixdown"] = exists
         row["mixdown_url"] = (f"/host/mixdown/{row['room']}/{row['session']}"
-                              if row["has_mixdown"] else None)
+                              if available else None)
         # Explizit nur Admin-Metadaten markieren; keine privilegierten URLs an Hosts.
         row["admin_assets"] = bool(role == "admin")
     out.sort(key=lambda r: (r["last_seen"], r["room"], r["session"], r["guest"]), reverse=True)
@@ -5236,6 +5105,10 @@ def recording_pcm_worklet():
                         headers={"Cache-Control": "no-cache"})
 
 
+# Install authentication before studio_core can register catch-all asset routes.
+from auth_routes import install as install_authentication
+AUTHENTICATION = install_authentication(globals())
+
 # Recording integrity and call orchestration.
 from studio_core import install as _install_studio
 STUDIO = _install_studio(globals())
@@ -5267,45 +5140,38 @@ try:
                 pass
             await asyncio.sleep(float(PRESENCE_TICK or 2.0))
 
-    @app.on_event("startup")
+    _PRESENCE_TASK = None
+
     async def _startup_presence_task():
-        asyncio.create_task(_presence_loop())
+        global _PRESENCE_TASK
+        if _PRESENCE_TASK is None or _PRESENCE_TASK.done():
+            _PRESENCE_TASK = asyncio.create_task(_presence_loop(), name="openpodcast-presence")
+
+    async def _shutdown_presence_task():
+        global _PRESENCE_TASK
+        task = _PRESENCE_TASK
+        _PRESENCE_TASK = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    _register_lifecycle(_startup_presence_task, _shutdown_presence_task)
 except Exception:
     pass
 
 
 if __name__ == "__main__":
-    # ------------------------------------------------------------------
-    # WebSocket-Backend pruefen.
-    # Ein "bare" uvicorn ohne WS-Treiber (websockets / wsproto) nimmt zwar
-    # HTTP-Requests an, lehnt aber den WebSocket-Upgrade ab -> der Client
-    # bleibt ewig auf "verbinden". Genau dieses Symptom sehen wir hier.
-    # ------------------------------------------------------------------
-    _ws_impl = None
+    # Uvicorn >= 0.35 auto-selects its current sans-I/O WebSocket backend.
     try:
         import websockets  # noqa: F401
-        _ws_impl = "websockets"
     except ImportError:
-        try:
-            import wsproto  # noqa: F401
-            _ws_impl = "wsproto"
-        except ImportError:
-            _ws_impl = None
-
-    if _ws_impl is None:
-        print("=" * 68)
-        print("FEHLER: Kein WebSocket-Backend fuer uvicorn installiert.")
-        print("Ohne dieses Paket funktioniert die Echtzeit-Verbindung NICHT")
-        print("(Gast bleibt auf 'verbinden', Host sieht keine Gaeste).")
-        print("Bitte installieren und Server neu starten:")
-        print("    pip install 'uvicorn[standard]'")
-        print("  oder minimal:")
-        print("    pip install websockets")
-        print("=" * 68)
+        print("FEHLER: WebSocket-Backend fehlt; Uvicorn Standard-Extras erforderlich.")
         raise SystemExit(1)
 
+    _ws_impl = "auto"
     print(f"[start] WebSocket-Backend: {_ws_impl}")
     print("[start] Server laeuft auf http://0.0.0.0:8000  (LAN: http://<deine-IP>:8000)")
-    # Backend EXPLIZIT waehlen. "auto" bevorzugt 'websockets' und faellt nicht
-    # in jeder uvicorn-Version sauber auf 'wsproto' zurueck -> daher fest setzen.
     uvicorn.run(app, host="0.0.0.0", port=8000, ws=_ws_impl)

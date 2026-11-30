@@ -1,0 +1,27 @@
+# Open Podcast - Python Runtime Dependencies
+# Install in the same virtual environment used to run server.py.
+# Based on the supplied server and OIDC source files.
+
+# Web application and modern WebSocket backend
+fastapi>=0.115,<1
+uvicorn[standard]>=0.35,<1
+websockets>=13
+
+# Authentication and OIDC
+bcrypt>=4.1,<6
+itsdangerous>=2.2,<3
+Authlib>=1.8,<2
+argon2-cffi>=23.1,<26
+cryptography>=43,<47
+httpx2>=2,<3
+python-multipart>=0.0.9,<1
+
+# Optional convenience: load environment variables from .env
+python-dotenv>=1,<2
+
+# System binaries required separately; these are not Python packages:
+# ffmpeg
+# ffprobe
+
+# The supplied source snapshot references studio_core, which was not included.
+# Recheck dependencies after integrating that module and any other missing files.

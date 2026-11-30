@@ -41,8 +41,8 @@ DEFAULTS = dict(profiles=PROFILES, default_profile="audio-standard",
                 marker_categories=[dict(id="ad", label="Werbung", color="#f59e0b"),
                                    dict(id="cut_in", label="Schnitt Anfang", color="#e5484d"),
                                    dict(id="cut_out", label="Schnitt Ende", color="#30a46c")],
-                consent_text="Ich stimme der Aufnahme, lokalen Zwischenspeicherung und Übertragung meiner Audio-/Videodaten für diese Produktion zu. Live-Call-Daten werden durch den gewählten Jitsi-Anbieter verarbeitet.",
-                consent_text_en="I consent to recording, local storage and transfer of my audio/video data for this production. Live-call data is processed by the selected Jitsi provider.", privacy_policy="", retention_days=30, diagnostic_days=14,
+                consent_text="Ich stimme der Aufnahme, lokalen Zwischenspeicherung und Übertragung meiner Audio-/Videodaten für diese Produktion zu. Live-Call-Daten werden durch den gewählten Live-Call-Anbieter verarbeitet.",
+                consent_text_en="I consent to recording, local storage and transfer of my audio/video data for this production. Live-call data is processed by the selected live-call provider.", privacy_policy="", retention_days=30, diagnostic_days=14,
                 storage_region="Nicht konfiguriert", backup_policy="Nicht konfiguriert",
                 collect_device_metadata=False, automatic_chapters=False,
                 max_guests=12, max_duration_s=14400, max_chunk_bytes=67108864,
@@ -181,6 +181,10 @@ class Studio:
             raise RuntimeError("Stored configuration contains unsupported settings; use a new DATA_DIR")
         config = copy.deepcopy(DEFAULTS)
         config.update(copy.deepcopy(stored))
+        # Migrate only the exact former stock wording; preserve custom consent text.
+        for key,old,new in [('consent_text','gewählten Jitsi-Anbieter','gewählten Live-Call-Anbieter'),
+                            ('consent_text_en','selected Jitsi provider','selected live-call provider')]:
+            if config[key]==DEFAULTS[key].replace(new,old):config[key]=DEFAULTS[key]
         # Default consent wording is a localized resource, not a second editor.
         for code,key in [('de','consent_text'),('en','consent_text_en')]:
             if key not in stored:
@@ -990,6 +994,8 @@ class Studio:
                 self.a["SESSION_SECRET"]=value
                 self.a["_SIGNER"]=self.a["TimestampSigner"](value,salt="podcast-session")
             with self.db() as c:c.execute("UPDATE security SET epoch=? WHERE id=1",(secrets.token_hex(16),))
+            # Sessions are opaque AuthStore records rather than role-signed cookies.
+            self.a["AUTH"].revoke_all_sessions()
         self.audit("admin","security."+action)
         return {"ok":True,"reauthenticate":True}
 
@@ -1126,8 +1132,9 @@ class SecurityMiddleware:
                 # Delegate only to the selected HTTPS origin on call pages; never on Admin.
                 public_origin = getattr(s, "jitsi_embed_origin", lambda: "")()
                 sdk_url = getattr(s, "jitsi_sdk_url", lambda: public_origin + "/external_api.js")()
-                if public_origin and sdk_url and path in ("/host", "/host.html", "/recorder.html"):
-                    policy = policy.replace("script-src 'self'", "script-src 'self' " + sdk_url)
+                if public_origin and path in ("/host", "/host.html", "/recorder.html"):
+                    # MiroTalk embeds directly; do not authorize an unused remote SDK.
+                    if sdk_url:policy = policy.replace("script-src 'self'", "script-src 'self' " + sdk_url)
                     policy += "; frame-src " + public_origin
                     permissions = 'camera=(self "' + public_origin + '"), microphone=(self "' + public_origin + '"), geolocation=()'
                 else:
@@ -1150,17 +1157,6 @@ def install(api):
         token = resolve_token(value)
         return token if token and s.token_parent_valid(token) else None
     api["_token_resolve"] = resolve_with_parent
-    # Epoch-based cookie invalidation also covers already-open host sockets.
-    def make_cookie(role="admin"):
-        with s.db() as c:epoch=c.execute("SELECT epoch FROM security WHERE id=1").fetchone()[0]
-        return api["_SIGNER"].sign(f"role:{role}:{epoch}").decode()
-    def role(token):
-        try:
-            raw=api["_SIGNER"].unsign(token,max_age=api["SESSION_MAX_AGE"]).decode().split(":")
-            with s.db() as c:epoch=c.execute("SELECT epoch FROM security WHERE id=1").fetchone()[0]
-            return raw[1] if len(raw)==3 and raw[0]=="role" and raw[1] in ("host","admin") and hmac.compare_digest(raw[2],epoch) else None
-        except Exception:return None
-    api["_make_session_cookie"]=make_cookie;api["_session_role"]=role
     original_trigger=api["_apply_trigger"]
     def trigger(room,action,issued_at=None,force=False):
         if action=="start":
@@ -1197,15 +1193,14 @@ def install(api):
         if name not in ("audio-profiles.js", "recording-media.js", "recording-formats.js", "ux.js"):
             raise HTTPException(404)
         return FileResponse(api["BASE"]/name, media_type="application/javascript")
-    @app.on_event("startup")
     async def startup():
-        if s.production and (not s.origins or api["_check_password"]("CHANGEME!")):
-            raise RuntimeError("Production requires explicit allowed origins and non-default passwords")
+        if s.production and not s.origins:
+            raise RuntimeError("Production requires explicit allowed origins")
         s.task=asyncio.create_task(s.maintenance())
-    @app.on_event("shutdown")
     async def shutdown():
         if getattr(s,"task",None):
             s.task.cancel()
             try:await s.task
             except asyncio.CancelledError:pass
+    api["_register_lifecycle"](startup, shutdown)
     return s

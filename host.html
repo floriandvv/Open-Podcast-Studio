@@ -83,6 +83,9 @@
   .btn-rec:hover:not(:disabled) { background: var(--ok-hover); border-color: var(--ok-hover); }
   #mainBtn.is-stop { background: var(--accent); border-color: var(--accent); }
   #mainBtn.is-stop:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  #mainBtn.is-stop-confirm { background: var(--warn); border-color: var(--warn); color: #1a1205;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 28%, transparent); }
+  #mainBtn.is-stop-confirm:hover:not(:disabled) { background: var(--warn); border-color: var(--warn); }
   #mainBtn.is-busy { background: var(--warn); border-color: var(--warn); color: #1a1205;
     opacity: 1; cursor: progress; }
   #mainBtn.is-busy:hover { background: var(--warn); border-color: var(--warn); }
@@ -671,6 +674,8 @@
     };
     ws.onclose = (ev) => {
       wsConnected = false; ws = null;
+      clearStopConfirmation();
+      setControlsEnabled(false);
       if(ev.code===4404){
         clearTimeout(wsReconnectTimer);wsReconnectTimer=null;
         lockMode='readonly';applyLockState({mode:'readonly',mine:false,locked:false,lock:null});
@@ -757,31 +762,73 @@
   const mainBtn = $('mainBtn');
 
   function setMainButton(mode) {
-    mainBtn.classList.toggle('is-stop', mode === 'stop');
-    mainBtn.classList.toggle('is-busy', mode === 'busy');
-    mainBtn.classList.toggle('is-sync', mode === 'sync');
+    const viewMode=mode==='stop'&&stopConfirmArmed?'stop-confirm':mode;
+    mainBtn.classList.toggle('is-stop', viewMode === 'stop' || viewMode === 'stop-confirm');
+    mainBtn.classList.toggle('is-stop-confirm', viewMode === 'stop-confirm');
+    mainBtn.classList.toggle('is-busy', viewMode === 'busy');
+    mainBtn.classList.toggle('is-sync', viewMode === 'sync');
 
-    if (mode === 'start') {
+    if (viewMode === 'start') {
       mainBtn.textContent = '⏺ Aufnahme starten';
       mainBtn.disabled = false;
-    } else if (mode === 'stop') {
+      mainBtn.setAttribute('aria-label','Aufnahme starten');
+    } else if (viewMode === 'stop-confirm') {
+      mainBtn.textContent = '⏹ Erneut drücken: Stopp bestätigen';
+      mainBtn.disabled = false;
+      mainBtn.setAttribute('aria-label','Erneut drücken, um die Aufnahme zu stoppen');
+    } else if (viewMode === 'stop') {
       mainBtn.textContent = '⏹ Stoppen';
       mainBtn.disabled = false;
-    } else if (mode === 'sync') {
+      mainBtn.setAttribute('aria-label','Aufnahme stoppen — zweimal drücken');
+    } else if (viewMode === 'sync') {
       mainBtn.textContent = 'Start wird synchronisiert…';
       mainBtn.disabled = true;
+      mainBtn.setAttribute('aria-label','Aufnahmestart wird synchronisiert');
     } else {
       // busy = uploading
       mainBtn.textContent = 'Gäste laden hoch…';
       mainBtn.disabled = true;
+      mainBtn.setAttribute('aria-label','Gäste laden Aufnahmedaten hoch');
     }
   }
+
+  function clearStopConfirmation() {
+    const wasArmed=stopConfirmArmed;
+    clearTimeout(stopConfirmTimer);
+    stopConfirmTimer=null;stopConfirmArmed=false;
+    if(wasArmed&&recording&&phase!=='stopping')setMainButton('stop');
+  }
+  function armStopConfirmation() {
+    clearStopConfirmation();stopConfirmArmed=true;setMainButton('stop');
+    $('statusLine').textContent='Zum Stoppen innerhalb von 5 Sekunden erneut auf den markierten Knopf drücken.';
+    stopConfirmTimer=setTimeout(()=>{
+      stopConfirmTimer=null;stopConfirmArmed=false;
+      if(recording&&phase!=='stopping'){
+        setMainButton('stop');
+        $('statusLine').textContent='Stopp nicht bestätigt. Die Aufnahme läuft weiter.';
+      }
+    },5000);
+  }
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&stopConfirmArmed){
+      clearStopConfirmation();
+      if(recording&&phase!=='stopping')$('statusLine').textContent='Stopp-Bestätigung verworfen. Die Aufnahme läuft weiter.';
+    }
+  });
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden&&stopConfirmArmed){
+      clearStopConfirmation();
+      if(recording&&phase!=='stopping')$('statusLine').textContent='Stopp-Bestätigung verworfen. Die Aufnahme läuft weiter.';
+    }
+  });
 
   let serverOffset = 0;
   let currentSessionId = '';   // session_id der laufenden Aufnahme (Marker-Bindung)
   let recording    = false;
   let phase        = 'idle';
   let stopReturnPhase = null;
+  let stopConfirmArmed = false;
+  let stopConfirmTimer = null;
   let recStartAt   = 0;
   let durTimer     = null;
   let countdownTimer = null;
@@ -1587,6 +1634,7 @@
     }
 
     // Read-only
+    clearStopConfirmation();
     bar.classList.add('show');
     title.textContent = 'Nur-Lesen-Modus';
     if (msg.reason === 'awaiting_hello') {
@@ -1604,6 +1652,7 @@
   }
 
   function showLockReconnecting() {
+    clearStopConfirmation();
     const bar = $('lockBar');
     $('lockTitle').textContent = 'Verbindung unterbrochen';
     $('lockText').textContent = 'Die Steuerung bleibt kurz reserviert. Sobald die Verbindung steht, kannst du weitersteuern.';
@@ -1660,14 +1709,14 @@
 
   function applyGateToButton() {
     const note = $('gateNote');
-    // Nur der Startvorgang ist gesperrt -- Stoppen muss immer moeglich bleiben.
-    if (recording || phase !== 'idle') {
-      if (note) { note.textContent = ''; note.className = 'gate-note'; }
+    if (lockMode !== 'control' || !wsConnected) {
+      clearStopConfirmation();
+      mainBtn.disabled = true;
       return;
     }
-    if (lockMode === 'readonly') {
-      // Nur-Lesen hat Vorrang vor dem Start-Gate.
-      mainBtn.disabled = true;
+    // Nur der Startvorgang ist durch das Gäste-Gate gesperrt.
+    if (recording || phase !== 'idle') {
+      if (note) { note.textContent = ''; note.className = 'gate-note'; }
       return;
     }
     if (lastGate.ok) {
@@ -1696,6 +1745,7 @@
     // A stop can originate in another host tab or in server/call orchestration.
     // Do not depend on this tab having clicked the stop button.
     if (cmd.action === 'stop' && (recording || phase !== 'idle')) {
+      clearStopConfirmation();
       phase = 'stopping';
       clearInterval(countdownTimer);
       $('countdownWrap').style.display = 'none';
@@ -1744,7 +1794,10 @@
   }
 
   mainBtn.addEventListener('click', async () => {
+    if (mainBtn.disabled || lockMode !== 'control' || !wsConnected) return;
     if (recording) {
+      if (!stopConfirmArmed) { armStopConfirmation(); return; }
+      clearStopConfirmation();
       const previousPhase=phase;
       stopReturnPhase=previousPhase;
       phase = 'stopping'; setMainButton('busy');
@@ -1758,6 +1811,7 @@
       }
       return;
     }
+    clearStopConfirmation();
     if (!lastGate.ok) {
       $('statusLine').textContent = lastGate.detail;
       applyGateToButton();
@@ -1794,6 +1848,7 @@
   function beginCountdownTo(localStartMs) {
     // Countdown ist "armed" – wir sind noch nicht live.
     // Wichtig: Button soll in dieser Phase NICHT klickbar sein.
+    clearStopConfirmation();
     recording = true;
     phase = 'armed';
     setMainButton('sync');
@@ -1854,6 +1909,10 @@
         $('statusLine').textContent=failed.length?'⚠ Aufnahme beendet. Mindestens ein Aufnahmestart ist fehlgeschlagen; fehlende Spuren wurden nicht aufgenommen.':disconnected?'⚠ Aufnahme beendet. Getrennte Gäste: Abschluss und lokale Daten prüfen.':'✔ Aufnahme beendet. Bereit für die nächste Aufnahme.';
       }
     }
+    if(stopConfirmArmed&&recording&&phase!=='stopping'){
+      setMainButton('stop');
+      $('statusLine').textContent='Zum Stoppen innerhalb von 5 Sekunden erneut auf den markierten Knopf drücken.';
+    }
   }
 
   function startRecordingUI(localStartMs) {
@@ -1867,6 +1926,7 @@
 
   function finishRecordingUI() {
     if (!recording) return;
+    clearStopConfirmation();
     recording = false; phase = 'idle';
     clearInterval(durTimer);durTimer=null;clearInterval(countdownTimer);
     $('countdownWrap').style.display = 'none';
@@ -2210,7 +2270,7 @@
     setText(card.label, session.label || session.session);
     setText(card.meta, `${when} · ${session.guests} Gastspur(en)`);
 
-    const src = session.has_mixdown && session.mixdown_url
+    const src = (session.mixdown_available || session.has_mixdown) && session.mixdown_url
       ? String(session.mixdown_url) : '';
 
     if (src) {
@@ -2221,7 +2281,7 @@
         card.player.replaceChildren();
         const audio = document.createElement('audio');
         audio.controls = true;
-        audio.preload = 'metadata';
+        audio.preload = 'none';
         audio.style.width = 'min(100%,560px)';
         audio.dataset.src = src;
         audio.src = src;
@@ -2262,10 +2322,11 @@
       for (const s of mine) {
         const cur = bySession.get(s.session) || {
           session: s.session, label: s.label || s.session, last_seen: 0,
-          has_mixdown: false, mixdown_url: null, guests: 0,
+          has_mixdown: false, mixdown_available: false, mixdown_url: null, guests: 0,
         };
         cur.last_seen = Math.max(cur.last_seen, Number(s.last_seen || 0));
         cur.has_mixdown = cur.has_mixdown || !!s.has_mixdown;
+        cur.mixdown_available = cur.mixdown_available || !!s.mixdown_available;
         cur.mixdown_url = cur.mixdown_url || s.mixdown_url;
         cur.guests += 1;
         bySession.set(s.session, cur);
@@ -2356,8 +2417,13 @@
 
   // Logout
   $('logoutBtn').addEventListener('click', async () => {
-    await fetch('/logout', { method: 'POST' });
-    location.href = '/login';
+    try {
+      const result = await fetch('/logout', { method: 'POST', credentials: 'same-origin' });
+      if (!result.ok) throw new Error('logout');
+      location.href = '/login?manual=1';
+    } catch (_) {
+      alert(window.OpenPodcastI18n.t('ux.auth_logout_failed'));
+    }
   });
 
   setMainButton('start');

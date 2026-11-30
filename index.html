@@ -274,8 +274,13 @@
 
   // Logout
   $('logoutBtn').addEventListener('click', async () => {
-    await fetch('/logout', { method: 'POST' });
-    location.href = '/login';
+    try {
+      const result = await fetch('/logout', { method: 'POST', credentials: 'same-origin' });
+      if (!result.ok) throw new Error('logout');
+      location.href = '/login?manual=1';
+    } catch (_) {
+      alert(window.OpenPodcastI18n.t('ux.auth_logout_failed'));
+    }
   });
 
   // Feature 13: Admin-Panel-Link nur fuer Admins zeigen
