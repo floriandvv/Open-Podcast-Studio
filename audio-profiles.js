@@ -15,6 +15,8 @@ const retry=el('button',t('recording_retry'),{type:'button',class:'btn',hidden:'
 const actions=el('div',undefined,{class:'recording-settings-actions'});
 const toolbar=el('div',undefined,{class:'recording-settings-toolbar'});
 actions.append(submit,cancel,retry);toolbar.append(actions,status);form.append(toolbar,list);box.append(heading,intro,form);
+// Profiles come from JSON; cloning does not require a secure browser context.
+function cloneProfile(profile){return JSON.parse(JSON.stringify(profile));}
 function activeProfile(){
  const profile=config?.profiles?.find(p=>p.id===config.default_profile);
  if(!profile||!profile.audio_only||!profile.audio_video)throw new Error('ux.recording_settings_unavailable');
@@ -22,7 +24,11 @@ function activeProfile(){
 }
 function syncControls(){
  box.setAttribute('aria-busy',String(busy));
- for(const n of list.querySelectorAll('input,select'))n.disabled=busy||!!n.closest('[hidden]');
+ // The outer admin tab may be hidden during load or save. Only format rows
+ // hidden inside this editor are inapplicable to the recording profile.
+ for(const n of list.querySelectorAll('input,select')) {
+  n.disabled=busy||!config||list.contains(n.closest('[hidden]'));
+ }
  submit.disabled=cancel.disabled=busy||!config||!dirty;retry.disabled=busy;
 }
 function setBusy(value){busy=value;syncControls();}
@@ -96,7 +102,6 @@ function scopeEditor(parent,scope){
  const preview=el('p','',{class:'profile-result',role:'status','aria-live':'polite'});
  function update(){
   lossless.hidden=p.quality!=='lossless';lossy.hidden=p.quality!=='lossy';mp3Hint.hidden=p.lossy_format!=='mp3';
-  for(const group of [lossless,lossy])for(const n of group.querySelectorAll('input,select'))n.disabled=group.hidden||busy;
   const key=scope==='audio_only'?(p.quality==='lossless'?'profile_result_audio_lossless':'profile_result_audio_lossy'):(p.quality==='lossless'?'profile_result_video_lossless':'profile_result_video_lossy');
   preview.textContent=PodcastUX.format(key,{format:p.lossless_format.toUpperCase()})+(p.quality==='lossy'&&p.lossy_format==='mp3'?' '+t('profile_result_mp3'):'');
  }
@@ -111,7 +116,7 @@ function render(){
   if(details.open)openSections.add(key);else openSections.delete(key);
  }
  list.replaceChildren();summaries.clear();
- if(!draft)draft=structuredClone(activeProfile());
+ if(!draft)draft=cloneProfile(activeProfile());
  scopeEditor(list,'audio_only');scopeEditor(list,'audio_video');
  const advanced=accordion(list,'advanced','recording_advanced','recording_advanced_help');
  const fields=el('div',undefined,{class:'settings-fields'});
@@ -129,18 +134,18 @@ function validate(){
 }
 form.onsubmit=async event=>{
  event.preventDefault();if(busy||!dirty||!config||!validate())return;
- const snapshot=structuredClone(draft);
+ const snapshot=cloneProfile(draft);
  const next={profiles:config.profiles.map(p=>p.id===snapshot.id?snapshot:p)};
  setBusy(true);status.textContent=t('saving');
  try{
   const result=await request('/api/studio/settings',{method:'PUT',body:JSON.stringify(next)});
   config={...config,profiles:result.config.profiles,default_profile:result.config.default_profile};
-  draft=structuredClone(activeProfile());dirty=false;render();status.textContent=t('saved');status.focus();
+  draft=cloneProfile(activeProfile());dirty=false;render();status.textContent=t('saved');status.focus();
  }catch(e){status.textContent=error(e);}finally{setBusy(false);}
 };
 cancel.onclick=()=>{
  if(busy||!dirty||!confirm(t('recording_discard_confirm')))return;
- draft=structuredClone(activeProfile());dirty=false;render();status.textContent=t('recording_discarded');status.focus();
+ draft=cloneProfile(activeProfile());dirty=false;render();status.textContent=t('recording_discarded');status.focus();
 };
 window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});
 const consent=document.getElementById('consent-settings'),consentForm=el('form',undefined,{class:'profile-fields'});

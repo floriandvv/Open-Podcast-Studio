@@ -357,8 +357,13 @@ class AuthStore:
         if not isinstance(names, list) or len(names) > 100 or not all(isinstance(n, str) and 1 <= len(n) <= 200 for n in names):
             raise AuthError("invalid_groups")
         with self.transaction() as db:
-            if gid and not db.execute("SELECT 1 FROM groups WHERE id=?", (gid,)).fetchone():
-                raise AuthError("not_found", 404)
+            if gid:
+                current = db.execute("SELECT oidc_names FROM groups WHERE id=?", (gid,)).fetchone()
+                if current is None:
+                    raise AuthError("not_found", 404)
+                # Local-only edits omit this field; an explicit [] still clears it.
+                if "oidc_names" not in payload:
+                    names = json.loads(current["oidc_names"])
             gid = gid or str(uuid.uuid4())
             try:
                 db.execute('''INSERT INTO groups VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET

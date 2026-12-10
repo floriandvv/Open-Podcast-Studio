@@ -10,6 +10,7 @@ Persist DATA_DIR, keep it private and use HTTPS for public deployments.
 import asyncio
 import hmac
 import json
+from urllib.parse import urlencode
 import os
 import re
 import secrets
@@ -99,15 +100,45 @@ SAMPLE_WIDTH        = 2
 
 BASE       = Path(__file__).parent
 LOCALE_DIR = BASE / "locale"
-DEFAULT_LOCALE = "de"   # Quellsprache der Oberflaeche
+DEFAULT_LOCALE = "en"   # Default UI language for new installations
 
-# Keep mutable runtime data separate from the application code. This allows
-# Docker deployments to mount one persistent volume at DATA_DIR.
-if not os.environ.get("DATA_DIR"):
-    raise RuntimeError("Set DATA_DIR to the existing persistent data directory before starting")
-DATA_DIR   = Path(os.environ["DATA_DIR"]).resolve()
-if not DATA_DIR.is_dir():
-    raise RuntimeError("DATA_DIR must be an existing directory; create it before starting")
+def _data_mount():
+    # mountinfo sees same-filesystem bind mounts that ismount() misses. Reject
+    # memory-backed filesystems: a mount is not necessarily durable storage.
+    try:
+        for line in Path('/proc/self/mountinfo').read_text().splitlines():
+            fields = line.split()
+            if len(fields) > 6 and fields[4] == '/data':
+                sep = fields.index('-')
+                return sep + 1 < len(fields) and fields[sep + 1] not in ('tmpfs', 'ramfs')
+        return False
+    except (OSError, ValueError, IndexError):
+        return os.path.ismount('/data')
+
+
+def _data_path(base, env, home, mounted, container):
+    explicit = (env.get('DATA_DIR') or '').strip()
+    if explicit:
+        path = Path(explicit).expanduser().resolve()
+        if not path.is_dir():
+            raise RuntimeError(f'DATA_DIR does not exist: {path}. Check the existing data mount.')
+    elif mounted:
+        path = Path('/data')
+    elif container:
+        raise RuntimeError('Mount a persistent volume at /data, or mount and select another directory with DATA_DIR.')
+    else:
+        legacy = base.resolve() / 'data'
+        xdg = Path(env.get('XDG_DATA_HOME') or home / '.local' / 'share')
+        if not xdg.is_absolute():
+            xdg = home / '.local' / 'share'
+        path = legacy if legacy.is_dir() else xdg / 'openpodcast'
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path.resolve()
+
+
+DATA_DIR = _data_path(BASE, os.environ, Path.home(), _data_mount(),
+                      Path('/.dockerenv').exists() or Path('/run/.containerenv').exists())
+print(f'Open Podcast data directory: {DATA_DIR}', flush=True)
 UPLOADS    = DATA_DIR / "uploads"
 UPLOADS.mkdir(parents=True, exist_ok=True)
 # Verwaltete Branding-Dateien (Logo/Favicon) statt Data-URLs in config.json.
@@ -161,6 +192,10 @@ _CFG_DEFAULTS = {
     "log_days":         14,     # Gast-Console-Logs aelter als N Tage loeschen (0=deaktiviert)
     # Custom Branding (Feature 8)
     "brand_name":       "Podcast Studio",
+    # Public Open Graph identity shared by /share and tokenized recorder previews.
+    "social_title": "",
+    "social_description": "Join our online podcast studio for a remote recording session.",
+    "social_image_asset": None,
     "brand_color":      "",       # Leer = Akzentfarbe des aktiven Presets
     "brand_favicon":    "",     # Legacy Data-URL (nur noch Fallback beim Lesen)
     # Erweitertes Theming: Hintergrund, Buttontext und allgemeine Textfarbe
@@ -184,7 +219,7 @@ _CFG_DEFAULTS = {
     "room_preset_assignments": {},
     # Legacy-Mapping wird nur noch fuer bestehende Installationen gelesen.
     "room_branding":    {},
-    "locale":            "de",   # Sprache der Oberflaeche (de = Quelltext)
+    "locale":            "en",   # Default language for a fresh installation
     "room_locales":      {},      # Optional recorder locale per room
     # Archived rooms -- list of room names
     "archived_rooms":   [],
@@ -1691,11 +1726,32 @@ app = FastAPI(lifespan=_app_lifespan)
 # Login, logout and OIDC routes are installed by auth_routes below.
 
 
+def _page_gate(admin_only=False):
+    # Only interactive pages start login. Do not copy arbitrary query parameters
+    # (especially credentials) into the OIDC flow or change API/guest semantics.
+    def gate(request: Request):
+        try:
+            guard = require_admin if admin_only else require_auth
+            return guard(request.cookies.get(COOKIE_NAME))
+        except HTTPException as exc:
+            if exc.status_code != 303:
+                raise
+            target = request.url.path
+            room = request.query_params.get('room', '')
+            if target in ('/host', '/host.html') and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', room):
+                target += '?' + urlencode({'room': room})
+            raise HTTPException(303, 'Login required', headers={
+                'Location': '/login?' + urlencode({'next': target}),
+                'Cache-Control': 'private, no-store',
+            }) from None
+    return gate
+
+
 # ── Geschuetzte Seiten ───────────────────────────────────────────────────────
 
 @app.get("/")
 @app.get("/index.html")
-def index(_auth=Depends(require_auth)):
+def index(_auth=Depends(_page_gate())):
     return _render_page("index.html")
 
 
@@ -2045,6 +2101,7 @@ def _room_presets_public(cfg: dict | None = None) -> list[dict]:
             continue
         p = dict(raw)
         p["logo"] = _preset_asset_url(str(p["id"]), p.get("logo_asset"))
+        p["social_image"] = _social_image_url(p, str(p["id"]))
         result.append(p)
     return result
 
@@ -2053,6 +2110,152 @@ def _room_preset(room: str, cfg: dict | None = None) -> dict | None:
     cfg = cfg or _cfg_load()
     preset_id = str((cfg.get("room_preset_assignments") or {}).get(room) or "")
     return next((p for p in _room_presets_public(cfg) if str(p.get("id")) == preset_id), None)
+
+
+SOCIAL_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+SOCIAL_IMAGE_MAX_PIXELS = 20_000_000
+SOCIAL_IMAGE_MIN_DIMENSIONS = (240, 126)
+
+
+def _social_image_dimensions(data: bytes, mime: str) -> tuple[int, int]:
+    """Read dimensions from PNG/JPEG headers without trusting MIME or decoding uploads."""
+    if mime == "image/png":
+        if (len(data) < 45 or not data.startswith(b"\x89PNG\r\n\x1a\n")
+                or data[8:16] != b"\x00\x00\x00\rIHDR"
+                or not data.endswith(b"IEND\xaeB`\x82")):
+            raise HTTPException(400, "Invalid PNG image")
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if mime != "image/jpeg" or len(data) < 16 or not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+        raise HTTPException(415, "Use a valid JPEG or PNG image")
+    pos = 2
+    sof = {0xC0,0xC1,0xC2,0xC3,0xC5,0xC6,0xC7,0xC9,0xCA,0xCB,0xCD,0xCE,0xCF}
+    while pos < len(data) - 4:
+        if data[pos] != 0xFF:
+            pos += 1
+            continue
+        while pos < len(data) and data[pos] == 0xFF:
+            pos += 1
+        if pos >= len(data): break
+        marker = data[pos]; pos += 1
+        if marker in (0xD8,0xD9) or 0xD0 <= marker <= 0xD7 or marker == 0x01:
+            continue
+        if pos + 2 > len(data): break
+        size = int.from_bytes(data[pos:pos+2], "big")
+        if size < 2 or pos + size > len(data): break
+        if marker in sof:
+            if size < 7: break
+            return int.from_bytes(data[pos+5:pos+7], "big"), int.from_bytes(data[pos+3:pos+5], "big")
+        pos += size
+    raise HTTPException(400, "Invalid or unsupported JPEG image")
+
+
+def _preview_preset(cfg, preset_id):
+    if not re.fullmatch(r'[a-z0-9_-]{2,40}', preset_id):
+        raise HTTPException(404, 'Unknown room theme')
+    for p in cfg.get('branding_presets') or []:
+        if isinstance(p, dict) and p.get('id') == preset_id:
+            return p
+    raise HTTPException(404, 'Unknown room theme')
+
+
+def _social_image_url(cfg: dict | None = None, preset_id: str = '') -> str:
+    cfg = cfg or _cfg_load()
+    meta = cfg.get("social_image_asset")
+    if not isinstance(meta, dict) or not SAFE_FILE.match(str(meta.get("file") or "")):
+        return ""
+    if not (BRANDING_DIR / str(meta["file"])).is_file():
+        return ""
+    version = str(meta.get("version") or meta.get("updated_at") or 0)
+    base = f'/branding/preset/{preset_id}/opengraph-image' if preset_id else '/branding/opengraph-image'
+    return base + '?' + urlencode({'v': version})
+
+
+def _save_social_image(data: bytes, original_name: str, preset_id: str = '') -> dict:
+    cfg = _cfg_load()
+    owner = _preview_preset(cfg, preset_id) if preset_id else cfg
+    if not data or len(data) > SOCIAL_IMAGE_MAX_BYTES:
+        raise HTTPException(413, "Choose an image up to 5 MB")
+    mime = "image/png" if data.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg" if data.startswith(b"\xff\xd8") else ""
+    if not mime:
+        raise HTTPException(415, "Only JPEG and PNG images are supported")
+    width, height = _social_image_dimensions(data, mime)
+    if (width < SOCIAL_IMAGE_MIN_DIMENSIONS[0] or height < SOCIAL_IMAGE_MIN_DIMENSIONS[1]
+            or width * height > SOCIAL_IMAGE_MAX_PIXELS):
+        raise HTTPException(400, "Image must be at least 240 x 126 and no larger than 20 megapixels")
+    suffix = ".png" if mime == "image/png" else ".jpg"
+    name = "opengraph-" + secrets.token_hex(12) + suffix
+    destination = BRANDING_DIR / name
+    fd, temporary = tempfile.mkstemp(prefix=".opengraph-", dir=BRANDING_DIR)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, destination)
+    finally:
+        if os.path.exists(temporary): os.unlink(temporary)
+    old_meta = owner.get("social_image_asset")
+    meta = {"file": name, "name": str(Path(original_name or name).name)[:120],
+            "size": len(data), "mime": mime, "width": width, "height": height,
+            "updated_at": int(time.time()), "version": secrets.token_hex(6)}
+    owner["social_image_asset"] = meta
+    try:
+        _cfg_save(cfg)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    if isinstance(old_meta, dict) and SAFE_FILE.match(str(old_meta.get("file") or "")):
+        old = BRANDING_DIR / str(old_meta["file"])
+        if old != destination: old.unlink(missing_ok=True)
+    return meta
+
+
+def _public_site_origin(request: Request | None = None) -> str:
+    configured = [v.strip().rstrip("/") for v in os.environ.get("STUDIO_ALLOWED_ORIGINS", "").split(",") if v.strip()]
+    if configured:
+        return configured[0]
+    if request is not None:
+        return request.url.scheme + "://" + request.url.netloc
+    return "http://localhost:8000"
+
+
+def _preview_values(cfg, preset=None):
+    preset = preset or {}
+    pid = preset.get('id', '')
+    themed_image = _social_image_url(preset, pid) if pid else ''
+    return {
+        'title': str(preset.get('social_title') or preset.get('name') or cfg.get('social_title') or cfg.get('brand_name') or 'Podcast Studio')[:120],
+        'description': str(preset.get('social_description') or cfg.get('social_description') or _CFG_DEFAULTS['social_description'])[:300],
+        'site': str(preset.get('name') or cfg.get('brand_name') or 'Podcast Studio')[:60],
+        'path': '/share/theme/' + pid if pid else '/share',
+        'image': themed_image or _social_image_url(cfg),
+        'asset': (preset if themed_image else cfg).get('social_image_asset') or {},
+    }
+
+
+def _social_meta(request: Request | None = None, cfg: dict | None = None, preset=None) -> str:
+    cfg = cfg or _cfg_load()
+    origin = _public_site_origin(request)
+    preview = _preview_values(cfg, preset)
+    title, description, image = preview['title'], preview['description'], preview['image']
+    image_url = origin + image if image else ""
+    values = {"og:type":"website", "og:site_name":preview["site"],
+              "og:title":title, "og:description":description,
+              "og:url":origin + preview["path"], "twitter:card":"summary_large_image",
+              "twitter:title":title, "twitter:description":description}
+    if image_url:
+        values["og:image"] = image_url
+        values["twitter:image"] = image_url
+        meta = preview["asset"]
+        values["og:image:alt"] = title
+        if meta.get("width") and meta.get("height"):
+            values["og:image:width"] = str(meta["width"])
+            values["og:image:height"] = str(meta["height"])
+        if meta.get("mime") in ("image/jpeg", "image/png"):
+            values["og:image:type"] = meta["mime"]
+    return "\n".join(f'<meta property="{key}" content="{html_escape(value, quote=True)}">' if key.startswith("og:")
+                      else f'<meta name="{key}" content="{html_escape(value, quote=True)}">'
+                      for key, value in values.items())
 
 
 def _branding_public() -> dict:
@@ -2064,6 +2267,9 @@ def _branding_public() -> dict:
     return {
         "ok": True,
         "name":  cfg.get("brand_name", "Podcast Studio"),
+        "social_title": cfg.get("social_title") or cfg.get("brand_name", "Podcast Studio"),
+        "social_description": cfg.get("social_description") or _CFG_DEFAULTS["social_description"],
+        "social_image": _social_image_url(cfg),
         "color": tok["brand"],
         # favicon bleibt aus Kompatibilitaet ein einzelnes URL-Feld.
         "favicon": _branding_asset_url("favicon"),
@@ -2088,7 +2294,7 @@ def _script_json(value) -> str:
     return json_dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
-def _branding_head(room: str | None = None) -> str:
+def _branding_head(room: str | None = None, request: Request | None = None) -> str:
     """Baut den <head>-Block: Theme-Variablen, Titel-Suffix, Favicon, JSON."""
     cfg = _cfg_load()
     tok = _theme_tokens(cfg)
@@ -2145,7 +2351,7 @@ def _branding_head(room: str | None = None) -> str:
         "theme": tok, "room": room or "", "room_branding": room_over,
     })
     js = f"<script>window.__BRANDING__={payload};</script>"
-    return css + ico + js
+    return css + ico + _social_meta(request, cfg, room_over) + js
 
 
 def _locale_text(text: str, locale: str, data: dict) -> str:
@@ -2289,7 +2495,7 @@ def _localize_html(source: str, locale: str, data: dict) -> str:
     return "".join(parser.output)
 
 
-def _render_page(filename: str, status_code: int = 200, room: str | None = None) -> HTMLResponse:
+def _render_page(filename: str, status_code: int = 200, room: str | None = None, request: Request | None = None) -> HTMLResponse:
     """Liefert eine HTML-Seite mit serverseitig eingesetztem Branding aus.
 
     Der Marker <!--BRANDING--> steht in jeder Seite als LETZTES Element im
@@ -2307,7 +2513,7 @@ def _render_page(filename: str, status_code: int = 200, room: str | None = None)
     page_locale = _room_locale(room) if room else global_locale
     locale_data = _load_locale(page_locale)
     html = _localize_html(html, page_locale, locale_data)
-    block = _branding_head(room)
+    block = _branding_head(room, request)
     locale_bootstrap = r"""
 <style id="a11y-base">
 /* Punkt 6: sichtbare Tastatur-Fokuszustaende auf allen Seiten.
@@ -2756,6 +2962,106 @@ def admin_global_preset_asset_delete(preset_key: str, kind: str,
     return {"ok": True, "kind": kind, "asset": None}
 
 
+
+@app.post("/admin/branding/opengraph-image")
+async def social_preview_image_upload(request: Request, _role=Depends(require_admin)):
+    return await _social_upload(request)
+
+
+@app.post('/admin/branding/preset/{preset_id}/opengraph-image')
+async def preset_social_upload(preset_id: str, request: Request, _role=Depends(require_admin)):
+    return await _social_upload(request, preset_id)
+
+
+async def _social_upload(request, preset_id=''):
+    ctype=(request.headers.get("content-type") or "").lower()
+    if ctype.startswith("multipart/form-data"):
+        form=await request.form(); upload=form.get("file")
+        if upload is None or not hasattr(upload,"read"): raise HTTPException(400,"Field 'file' is required")
+        data=await upload.read(SOCIAL_IMAGE_MAX_BYTES+1)
+        filename=getattr(upload,"filename","") or "preview-image"
+    else:
+        data=await request.body();filename=request.headers.get("x-filename","preview-image")
+    meta = _save_social_image(data, filename, preset_id)
+    return {'ok': True, 'asset': {**meta, 'url': _social_image_url({'social_image_asset': meta}, preset_id)}}
+
+
+@app.delete("/admin/branding/opengraph-image")
+def social_preview_image_delete(_role=Depends(require_admin)):
+    return _clear_social_image()
+
+
+@app.delete('/admin/branding/preset/{preset_id}/opengraph-image')
+def preset_social_delete(preset_id: str, _role=Depends(require_admin)):
+    return _clear_social_image(preset_id)
+
+
+def _clear_social_image(preset_id=''):
+    cfg = _cfg_load()
+    owner = _preview_preset(cfg, preset_id) if preset_id else cfg
+    meta = owner.pop('social_image_asset', None)
+    _cfg_save(cfg)
+    if isinstance(meta,dict) and SAFE_FILE.match(str(meta.get("file") or "")):
+        (BRANDING_DIR/str(meta["file"])).unlink(missing_ok=True)
+    return {"ok":True,"asset":None}
+
+
+@app.head('/share', include_in_schema=False)
+@app.get("/share", response_class=HTMLResponse)
+def public_share_page(request: Request):
+    return _share_response(request)
+
+
+@app.head('/share/theme/{preset_id}', include_in_schema=False)
+@app.get('/share/theme/{preset_id}', response_class=HTMLResponse)
+def theme_share_page(preset_id: str, request: Request):
+    return _share_response(request, preset_id)
+
+
+def _share_response(request, preset_id=''):
+    cfg = _cfg_load()
+    preset = _preview_preset(cfg, preset_id) if preset_id else None
+    preview = _preview_values(cfg, preset)
+    title, description, name = (html_escape(preview[k]) for k in ('title','description','site'))
+    image = preview['image']
+    image_html=(f'<img class="preview-image" src="{html_escape(image,quote=True)}" alt="">' if image else '')
+    meta=_social_meta(request,cfg,preset)
+    palette = dict(cfg)
+    if preset:
+        palette.update(brand_color=preset.get('brand_color'), brand_bg=preset.get('bg'),
+                       brand_text=preset.get('text'), brand_on_brand=preset.get('on_brand'),
+                       brand_preset='dark' if preset.get('appearance') == 'light' else 'default')
+    colors = _theme_tokens(palette)
+    page=f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title><meta name="description" content="{description}">{meta}
+<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:{colors['bg']};color:{colors['text']};font:16px/1.5 system-ui,sans-serif}}main{{width:min(92vw,680px);padding:30px;box-sizing:border-box;border:1px solid {colors['border']};border-radius:18px;background:{colors['panel']}}}.preview-image{{display:block;width:100%;aspect-ratio:1200/630;object-fit:cover;border-radius:10px;margin-bottom:22px}}h1{{font-size:clamp(1.6rem,4vw,2.4rem);line-height:1.15;margin:0 0 12px}}p{{color:{colors['text']}}}a{{display:inline-block;margin-top:12px;padding:12px 20px;border-radius:8px;background:{colors['brand']};color:{colors['brand_on']};text-decoration:none;font-weight:650}}a:focus-visible{{outline:3px solid white;outline-offset:3px}}</style></head>
+<body><main>{image_html}<h1>{title}</h1><p>{description}</p><p>{name}</p><a href="/login">Open the studio</a></main></body></html>'''
+    return HTMLResponse(page,headers={"Cache-Control":"public, max-age=300","Referrer-Policy":"no-referrer"})
+
+
+@app.head('/branding/opengraph-image', include_in_schema=False)
+@app.get("/branding/opengraph-image")
+def social_preview_image():
+    return _social_file(_cfg_load())
+
+
+@app.head('/branding/preset/{preset_id}/opengraph-image', include_in_schema=False)
+@app.get('/branding/preset/{preset_id}/opengraph-image')
+def preset_social_file(preset_id: str):
+    return _social_file(_preview_preset(_cfg_load(), preset_id))
+
+
+def _social_file(owner):
+    meta = owner.get('social_image_asset')
+    if not isinstance(meta, dict) or not SAFE_FILE.match(str(meta.get("file") or "")):
+        raise HTTPException(404, "No social preview image uploaded")
+    path = BRANDING_DIR / str(meta["file"])
+    if not path.is_file(): raise HTTPException(404, "Social preview image missing")
+    return FileResponse(path, media_type=meta.get("mime") or "image/jpeg",
+                        headers={"Cache-Control":"public, max-age=86400"})
+
+
+
 @app.get("/branding/{kind}")
 def branding_file(kind: str):
     """Liefert ein verwaltetes Branding-Asset aus DATA_DIR/branding/ aus."""
@@ -2891,13 +3197,13 @@ def admin_branding_reset(_role=Depends(require_admin)):
 
 @app.get("/admin.html")
 @app.get("/admin")
-def admin(_role=Depends(require_admin)):
+def admin(_role=Depends(_page_gate(admin_only=True))):
     return _render_page("admin.html")
 
 
 @app.get("/host.html")
 @app.get("/host")
-def host(request: Request, _auth=Depends(require_auth)):
+def host(request: Request, _auth=Depends(_page_gate())):
     # Das Host-Studio bleibt global eingefärbt. Das gewählte Raum-Preset wird
     # dort nur als Label neben dem Raumnamen angezeigt; die Gastseite erhält
     # das eigentliche Raum-Theme über den tokengebundenen Recorder-Render.
@@ -2906,8 +3212,9 @@ def host(request: Request, _auth=Depends(require_auth)):
 
 # ── Recorder: Token-Pruefung ─────────────────────────────────────────────────
 
+@app.head('/recorder.html', include_in_schema=False)
 @app.get("/recorder.html")
-def recorder(token: str | None = None):
+def recorder(request: Request, token: str | None = None):
     """
     Ohne Token oder mit ungueltigem/abgelaufenem Token -> token_error.html.
     Mit gueltigem Token -> recorder.html ausliefern.
@@ -2918,7 +3225,7 @@ def recorder(token: str | None = None):
     info = _token_resolve(token)
     if info is None:
         return _render_page("token_error.html", status_code=403)
-    return _render_page("recorder.html", room=info.get("room"))
+    return _render_page("recorder.html", room=info.get("room"), request=request)
 
 
 @app.post("/lobby/{room}")
@@ -3652,6 +3959,13 @@ async def admin_config_set(request: Request, _auth=Depends(require_admin)):
         }
     if "brand_name" in payload:
         cfg["brand_name"]     = str(payload["brand_name"] or "Podcast Studio")[:60]
+    if "social_title" in payload:
+        cfg["social_title"] = str(payload["social_title"] or "").strip()[:120]
+    if "social_description" in payload:
+        text = str(payload["social_description"] or "").strip()
+        if len(text) > 300:
+            raise HTTPException(422, "Social description must be 300 characters or fewer")
+        cfg["social_description"] = text or _CFG_DEFAULTS["social_description"]
     if "brand_color" in payload:
         c = str(payload["brand_color"] or "").strip()
         if not c or re.match(r"^#[0-9a-fA-F]{6}$", c):
@@ -3744,15 +4058,19 @@ async def admin_config_set(request: Request, _auth=Depends(require_admin)):
                 "text": col("text", "#e8eaed"),
                 "on_brand": col("on_brand", ""),
                 "logo_asset": old.get("logo_asset"),
+                "social_title": str(raw.get('social_title', old.get('social_title')) or '').strip()[:120],
+                "social_description": str(raw.get('social_description', old.get('social_description')) or '').strip()[:300],
+                "social_image_asset": old.get('social_image_asset'),  # server-owned metadata only
             })
             seen.add(pid)
         valid = {p["id"] for p in presets}
         for old_preset in old_room_presets:
             if str(old_preset.get("id")) in valid:
                 continue
-            meta = old_preset.get("logo_asset")
-            if isinstance(meta, dict) and SAFE_FILE.match(str(meta.get("file") or "")):
-                files_to_delete.append(BRANDING_DIR / str(meta["file"]))
+            for asset in ('logo_asset','social_image_asset'):
+                meta = old_preset.get(asset)
+                if isinstance(meta, dict) and SAFE_FILE.fullmatch(str(meta.get('file') or '')):
+                    files_to_delete.append(BRANDING_DIR / str(meta['file']))
         cfg["branding_presets"] = presets
         cfg["room_preset_assignments"] = {
             r: p for r, p in (cfg.get("room_preset_assignments") or {}).items()
@@ -3990,6 +4308,59 @@ def _ping_stats() -> dict:
         "stale_guests": stale,
         "stale_after_s": GUEST_STALE_AFTER,
     }
+
+
+def _live_sample(data, guest, now):
+    # A separate, volatile sample for this authenticated socket only. Never put
+    # counters, secrets, device inventory or the clock in the room database.
+    def number(key, maximum):
+        value = data.get(key)
+        if type(value) not in (int, float) or not 0 <= value <= maximum:
+            return None
+        return value
+
+    return {'name': str(data.get('display_name') or guest)[:80], 'seen': now,
+            'state': str(data.get('state') or '')[:20],
+            'kbps': number('upload_kbps_15s', 1e10), 'queue': number('queue', 1e9),
+            'peak': number('peak', 1), 'retries': number('upload_retries', 1e9)}
+
+
+def _live_rooms_snapshot():
+    now = time.monotonic()
+    with _WS_LOCK:
+        hosts = {room: len(group) for room, group in _WS_HOSTS.items() if group}
+        guests = {room: [dict(ws.state.live_sample) for ws in group]
+                  for room, group in _WS_GUESTS.items() if group}
+    with _LOCK:
+        recording = {room for room, r in ROOMS.items() if r.get('rec_state') == 'recording'}
+    rows = []
+    for room in sorted(set(hosts) | set(guests) | recording, key=str.casefold):
+        members = guests.get(room, [])
+        for g in members:
+            seen = g.pop('seen', None)
+            age = None if seen is None else max(0, now - seen)
+            g['age_s'] = round(age, 1) if age is not None else None
+            g['stale'] = age is not None and age > GUEST_STALE_AFTER
+            if age is None or g['stale']:
+                for field in ('kbps', 'peak', 'queue', 'state', 'retries'):
+                    g[field] = None
+        rows.append({'room': room, 'hosts': hosts.get(room, 0), 'recording': room in recording,
+                     'guests': sorted(members, key=lambda g: g['name'].casefold())})
+    return {'rooms': rows, 'time_ms': int(time.time() * 1000)}
+
+
+def _live_admin(request: Request):
+    try:
+        return require_admin(request.cookies.get(COOKIE_NAME))
+    except HTTPException as exc:
+        if exc.status_code == 303:
+            raise HTTPException(401, 'Login required') from None
+        raise
+
+
+@app.get('/admin/live-rooms')
+def admin_live_rooms(_role=Depends(_live_admin)):
+    return _live_rooms_snapshot()
 
 
 @app.get("/admin/diagnostics")
@@ -4284,7 +4655,7 @@ async def admin_room_delete(room, _role=Depends(require_admin)):
             if value==room:
                 sock=STUDIO.guest_sockets.get(owner)
                 if sock is not None and sock not in sockets:sockets.append(sock)
-        JITSI.retire_room(room)
+        CALLS.retire_room(room)
         if room_dir.exists():shutil.rmtree(room_dir)
         if mix_room.exists():shutil.rmtree(mix_room)
         STUDIO.purge_room_data(room)
@@ -4294,6 +4665,7 @@ async def admin_room_delete(room, _role=Depends(require_admin)):
         cfg['room_preset_assignments']=assignments
         _cfg_save(cfg)
         ROOMS.pop(room,None)
+        STUDIO._room_state_saved.pop(room,None)
         with _HOST_LOCK_MUTEX:_HOST_LOCKS.pop(room,None)
         with _CONSOLE_LOCK:GUEST_CONSOLE.pop(room,None)
         STUDIO.audit('admin','room.delete',room)
@@ -4736,6 +5108,7 @@ async def ws_guest(websocket: WebSocket, room: str, guest: str, token: str | Non
         await websocket.close(code=4409, reason="Guest identity already connected")
         return
     room_instance=_room(room)
+    websocket.state.live_sample = {"name": guest, "seen": None}
     _ws_add(_WS_GUESTS, room, websocket)
     try:
         # Initialer State-Push (command + settings), damit der Gast sofort
@@ -4748,6 +5121,8 @@ async def ws_guest(websocket: WebSocket, room: str, guest: str, token: str | Non
             mtype = data.get("type")
             if mtype == "heartbeat":
                 _apply_guest_telemetry(room, guest, data)
+                with _WS_LOCK:
+                    websocket.state.live_sample = _live_sample(data, guest, time.monotonic())
                 # Host-Panels live aktualisieren.
                 await _broadcast_host_status(room)
                 # Antwort mit aktueller server_time/command/settings.
@@ -5112,8 +5487,8 @@ AUTHENTICATION = install_authentication(globals())
 # Recording integrity and call orchestration.
 from studio_core import install as _install_studio
 STUDIO = _install_studio(globals())
-from jitsi.jitsi import install as install_jitsi
-JITSI = install_jitsi(globals(), STUDIO)
+from calls.jitsi import install as install_calls
+CALLS = install_calls(globals(), STUDIO)
 
 
 # ── Presence tick (host status push even without guest heartbeats) ───────────

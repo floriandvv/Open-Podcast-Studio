@@ -5,7 +5,7 @@
 <meta charset="utf-8" />
 <script src="/assets/recording-media.js"></script>
 <script src="/assets/recording-formats.js"></script>
-<script src="/jitsi/call.js"></script>
+<script src="/calls/call.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title id="pageTitle">Podcast Recorder</title>
 <style>
@@ -885,6 +885,17 @@
   let chunkIndex = 0;
   let recBytes = 0;
   let upBytes = 0;
+  // Payload bytes with a verified HTTP receipt, not link capacity or send policy.
+  const liveAckWindow = [];
+  const liveMeterStarted = performance.now();
+  function pruneLiveAcks(now) {
+    while (liveAckWindow.length && liveAckWindow[0][0] <= now - 15000) liveAckWindow.shift();
+  }
+  function liveUploadRate(now = performance.now()) {
+    pruneLiveAcks(now);
+    if (now - liveMeterStarted < 15000) return null;
+    return liveAckWindow.reduce((sum, item) => sum + item[1], 0) * 8 / 15000;
+  }
 
   // Upload-Queue im RAM (schnell) + optional gespiegelt in IndexedDB (crash-safe)
   const uploadQueue = [];
@@ -2697,6 +2708,9 @@
       const receipt=await response.json();
       if(!response.ok||(receipt.logical||'main')!==(item.logical||'main')||receipt.idx!==item.idx||receipt.bytes!==item.blob.size||receipt.sha256!==item.sha)throw new Error('Upload-Quittung ungültig: '+response.status);
       const seconds=Math.max(0.1,(performance.now()-start)/1000);
+      const acknowledgedAt = performance.now();
+      pruneLiveAcks(acknowledgedAt);
+      liveAckWindow.push([acknowledgedAt, receipt.bytes]);
       uploadRate=item.blob.size/seconds;uploadBudget.account(item.blob.size);uploadBudget.observe(item.blob.size,seconds);
       return true;
     } catch(e){
@@ -2844,6 +2858,8 @@
       speaker_label: currentSpeakerLabel(),
       rms: currentRms,
       queue: uploadQueue.length,
+      upload_kbps_15s: liveUploadRate(),
+      upload_retries: uploadRetries,
       rec_mb: +(recBytes / 1024 / 1024).toFixed(2),
       up_mb: +(upBytes / 1024 / 1024).toFixed(2),
       mode: audioOnly ? "audio" : "video",

@@ -229,7 +229,7 @@ def install(context):
         error = request.query_params.get("error", "")
         error = error if error in ERROR_KEYS else ""
         target = safe_next(request.query_params.get("next", "/"))
-        if cfg["auto_redirect"] and cfg["login_mode"] != "local" and not manual and not error:
+        if (cfg["login_mode"] == "oidc" or (cfg["login_mode"] == "both" and cfg["auto_redirect"])) and not manual and not error:
             return RedirectResponse("/auth/oidc/start?" + urlencode({"next": target}), status_code=303,
                                     headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
         response = context["_render_page"]("login.html")

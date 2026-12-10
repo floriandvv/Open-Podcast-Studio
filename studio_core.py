@@ -49,7 +49,7 @@ DEFAULTS = dict(profiles=PROFILES, default_profile="audio-standard",
                 max_track_bytes=21474836480, min_free_bytes=1073741824,
                 requests_per_minute=240, token_requests_per_minute=180,
                 admission_minutes=1440, upload_kbps=512, pause_uploads_during_recording=False,
-                upload_throttle_enabled=True, pause_uploads_during_call=True, upload_min_kbps=0)
+                upload_throttle_enabled=False, pause_uploads_during_call=False, upload_min_kbps=0)
 IDENT = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
 HASH = re.compile(r"^[0-9a-f]{64}$")
 
@@ -107,6 +107,8 @@ class Studio:
         self.guest_socket_rooms = {}
         self.rate = OrderedDict()
         self.jobs = asyncio.Semaphore(2)
+        # Last committed room snapshots let maintenance skip idle SQLite opens.
+        self._room_state_saved = {}
         self.production = os.getenv("STUDIO_PRODUCTION", "0") == "1"
         self.origins = set(filter(None, os.getenv("STUDIO_ALLOWED_ORIGINS", "").split(",")))
         self.init_db()
@@ -442,13 +444,26 @@ class Studio:
             value = json.loads(row["value"])
             r = self.a["_room"](row["room"])
             r.update(value)
+            self._room_state_saved[row["room"]] = row["value"]
 
     def persist_room(self, room):
-        r = self.a["ROOMS"].get(room)
-        if r is None:return
-        value = {k: r[k] for k in ("command", "settings", "rec_state", "rec_session", "rec_started_at") if k in r}
-        with self.db() as c:
-            c.execute("INSERT OR REPLACE INTO room_state VALUES(?,?)", (room, json.dumps(value)))
+        # Serialize with recording transitions and room deletion. A committed
+        # in-memory snapshot avoids even opening SQLite when state is unchanged.
+        with self.lock:
+            r = self.a["ROOMS"].get(room)
+            if r is None:
+                return
+            value = {k: r[k] for k in ("command", "settings", "rec_state", "rec_session", "rec_started_at") if k in r}
+            encoded = json.dumps(value)
+            if self._room_state_saved.get(room) == encoded:
+                return
+            # The SQL predicate remains authoritative: it also avoids a write
+            # when a row exists but the RAM snapshot has not seen it yet.
+            with self.db() as c:
+                c.execute("""INSERT INTO room_state(room,value) VALUES(?,?)
+                    ON CONFLICT(room) DO UPDATE SET value=excluded.value
+                    WHERE room_state.value IS NOT excluded.value""", (room, encoded))
+            self._room_state_saved[room] = encoded
 
     def track(self, room, guest, session, owner=None):
         self.take(room, session)
@@ -1049,7 +1064,7 @@ class SecurityMiddleware:
         host=headers.get(b"host",b"").decode()
         origin=headers.get(b"origin",b"").decode()
         allowed=s.origins or {("https" if scope.get("scheme") in ("https","wss") else "http")+"://"+host}
-        if origin and origin not in allowed and path!='/api/jitsi/webhook':return await deny(403,"Origin denied")
+        if origin and origin not in allowed and path != '/api/calls/webhook':return await deny(403,"Origin denied")
         if s.production and not s.origins:return await deny(503,"Configure STUDIO_ALLOWED_ORIGINS")
         if scope.get("method") in ("POST","PUT","PATCH","DELETE") and not origin and b"cookie" in headers and headers.get(b"sec-fetch-site")==b"cross-site":
             return await deny(403,"Cross-site write denied")
@@ -1139,7 +1154,15 @@ class SecurityMiddleware:
                     permissions = 'camera=(self "' + public_origin + '"), microphone=(self "' + public_origin + '"), geolocation=()'
                 else:
                     policy += "; frame-src 'none'"
-                h.extend([(b"x-content-type-options",b"nosniff"),(b"referrer-policy",b"no-referrer"),(b"x-frame-options",b"SAMEORIGIN"),(b"content-security-policy",policy.encode()),(b"cache-control",b"private, no-store"),(b"permissions-policy",permissions.encode())])
+                # Share HTML and its public image must be cacheable by social preview crawlers.
+                cache_control = b"private, no-store"
+                if scope.get('method') in ('GET', 'HEAD') and msg.get('status') == 200:
+                    if path == '/share' or re.fullmatch(r'/share/theme/[a-z0-9_-]{2,40}', path):
+                        cache_control = b'public, max-age=300'
+                    elif path == '/branding/opengraph-image' or re.fullmatch(r'/branding/preset/[a-z0-9_-]{2,40}/opengraph-image', path):
+                        cache_control = b'public, max-age=86400'
+                h = [(key,val) for key,val in h if key.lower() != b"cache-control"]
+                h.extend([(b"x-content-type-options",b"nosniff"),(b"referrer-policy",b"no-referrer"),(b"x-frame-options",b"SAMEORIGIN"),(b"content-security-policy",policy.encode()),(b"permissions-policy",permissions.encode()),(b"cache-control",cache_control)])
                 if s.production:h.append((b"strict-transport-security",b"max-age=31536000"))
                 for i,(key,val) in enumerate(h):
                     if key.lower()==b"set-cookie" and s.production and b"secure" not in val.lower():h[i]=(key,val+b"; Secure")

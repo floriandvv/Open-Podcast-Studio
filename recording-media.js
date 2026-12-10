@@ -76,7 +76,7 @@ class UploadBudget {
   constructor({now=()=>Date.now(),sleep:wait=sleep,onState=()=>{}}={}) {
     this.now=now;this.sleep=wait;this.onState=onState;this.call=false;this.recording=false;
     this.abort=null;this.active=false;this.cancelledByPolicy=false;this.next=0;
-    this.config={upload_kbps:512,upload_throttle_enabled:true,pause_uploads_during_call:true,
+    this.config={upload_kbps:512,upload_throttle_enabled:false,pause_uploads_during_call:false,
       pause_uploads_during_recording:false,upload_min_kbps:0};
     this.resetAdaptive();this.lastState='';
   }

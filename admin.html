@@ -313,6 +313,25 @@
   /* File button wrapper should not stretch weirdly */
   .cfg-row .file-btn { justify-self: start; }
 
+
+  .social-preview-settings { margin: 20px 0 16px; padding: 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel2); }
+  .social-preview-settings h4 { margin: 0 0 5px; }
+  .social-fields { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 14px; margin: 14px 0; }
+  .social-fields .field-stack { display:grid; gap:6px; }
+  .social-fields input, .social-fields textarea { width:100%; box-sizing:border-box; background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:9px 10px; font:inherit; }
+  .social-fields textarea { resize:vertical; }
+  .social-preview-tools { display:grid; grid-template-columns:minmax(0,380px) minmax(220px,1fr); gap:18px; align-items:start; }
+  .social-card-preview { overflow:hidden; border:1px solid var(--border); border-radius:10px; background:#fff; color:#1e242b; }
+  .social-card-preview > img, .social-image-empty { display:block; width:100%; aspect-ratio:1200/630; object-fit:cover; background:#e9edf0; }
+  .social-image-empty { display:grid; place-items:center; padding:12px; box-sizing:border-box; color:#59636e; text-align:center; }
+  .social-card-copy { display:grid; gap:4px; padding:11px 13px 13px; }
+  .social-card-copy strong { font-size:15px; line-height:1.3; }
+  .social-card-copy span { color:#454e58; font-size:13px; line-height:1.35; }
+  .social-card-copy small { color:#66717c; font-size:11px; text-transform:uppercase; }
+  .social-upload-controls { display:grid; justify-items:start; gap:10px; }
+  .social-share-link { margin:14px 0 0; font-size:13px; }
+  @media(max-width:720px){ .social-fields,.social-preview-tools{grid-template-columns:1fr;} .social-card-preview{max-width:380px;width:100%;} }
+
   @media (max-width: 720px) {
     .cfg-row { flex-direction: column; align-items: stretch; }
     .cfg-row.cfg-row-num { grid-template-columns: 1fr; }
@@ -567,12 +586,11 @@
   .admin-tabs { position:sticky; top:0; z-index:20; display:grid;
     grid-template-columns:repeat(5,minmax(0,1fr));
     gap:4px; padding:6px; background:var(--panel); border:1px solid var(--border); border-radius:10px; }
-  .admin-tab { appearance:none; min-width:0; padding:12px 10px; border:1px solid transparent;
-    border-radius:6px; background:transparent; color:var(--muted); cursor:pointer;
+  .admin-tab { appearance:none; min-width:0; padding:12px 10px; border:1px solid var(--border);
+    border-radius:6px; background:transparent; color:var(--muted); cursor:pointer; box-shadow:none;
     font:inherit; font-size:13px; font-weight:600; line-height:1.4; overflow-wrap:anywhere; }
-  .admin-tab:hover { background:var(--surface-hover); color:var(--text); }
-  .admin-tab[aria-selected="true"] { background:var(--panel2); border-color:var(--brand); color:var(--text);
-    box-shadow:inset 0 -2px 0 var(--brand); }
+  .admin-tab:hover { background:var(--surface-hover); border-color:var(--border-strong); color:var(--text); }
+  .admin-tab[aria-selected="true"] { background:var(--panel2); border-color:var(--brand); color:var(--text); }
   .admin-tab:focus-visible,.admin-tab-panel:focus-visible { outline:2px solid var(--brand); outline-offset:3px; }
   .admin-tab-panel { display:flex; flex-direction:column; gap:16px; min-width:0; scroll-margin-top:100px; }
   .admin-tab-panel > * { min-width:0; }
@@ -662,7 +680,11 @@
   }
 
   .auth-section { border-top:1px solid var(--border); margin-top:24px; padding-top:20px; }
-  .auth-section h3 { margin:0 0 12px; }
+  #auth-management { display:grid; gap:16px; }
+  #auth-management > .panel { min-width:0; }
+  #auth-management h3,.auth-section h4 { margin:0 0 12px; }
+  #auth-login-options { margin-top:16px; }
+  .auth-oidc-fields { border:0; padding:0; margin:0; min-width:0; }
   .auth-section > .sub { margin-bottom:16px; }
   .auth-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   .auth-status { overflow-wrap:anywhere; flex:1 1 240px; }
@@ -683,6 +705,23 @@
     #auth-management .cfg-row input:not([type=checkbox]),#auth-management select,#auth-management textarea { width:100%; }
     .auth-editor { padding:12px; }
   }
+  #livePanel .live-intro,#livePanel .live-room-head{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem 1rem;flex-wrap:wrap}
+  #livePanel .live-room{border-top:1px solid var(--border);padding:1rem 0 .4rem}
+  #livePanel h4{font-size:1.05rem;margin:0;overflow-wrap:anywhere}
+  #livePanel .live-note{color:var(--muted);font-size:.875rem}
+  #livePanel .live-summary{font-variant-numeric:tabular-nums;font-weight:650}
+  #livePanel .live-table-wrap{overflow:auto;max-width:100%}
+  #livePanel table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  #livePanel td,#livePanel th{padding:.5rem;text-align:start;border-bottom:1px solid var(--border);vertical-align:middle}
+  #livePanel thead th{font-weight:550;font-size:.81rem;color:var(--muted)}
+  #livePanel tbody th{max-width:15rem;overflow-wrap:anywhere}
+  #livePanel .meter{display:block;width:6rem;height:.36rem;margin-top:.25rem;background:var(--border);border-radius:1rem;overflow:hidden}
+  #livePanel .meter i{height:100%;display:block;background:var(--brand)}
+  #livePanel .peak-meter i{background:#638dcc}
+  #livePanel .live-status{margin:.5rem 0;color:var(--muted);font-size:.875rem}
+  #presetSocialImg{max-width:14rem;max-height:7.35rem;object-fit:contain;display:block;margin:.5rem 0}
+  #presetSocialImg[hidden],#presetSocialLink[hidden]{display:none}
+  @media(max-width:640px){#livePanel table{min-width:40rem}#livePanel td,#livePanel th{padding:.4rem}}
 </style>
 <!-- Branding zuletzt: ueberschreibt die :root-Defaults oben. -->
 <!--BRANDING-->
@@ -715,6 +754,12 @@
       <h2 data-i18n="admin.tab_dashboard">Dashboard/Statusübersicht</h2>
       <p data-i18n="admin.dashboard_help">Kennzahlen, Systemzustand und Diagnose der gesamten Instanz.</p>
     </div>
+    <section class="panel" id="livePanel" aria-labelledby="liveHeading">
+      <div class="live-intro"><h3 class="admin-panel-heading" id="liveHeading" data-i18n="admin.live_heading">Live-Räume</h3><span class="live-summary" id="liveSummary"></span></div>
+      <p class="live-note" data-i18n="admin.live_help">Upload: bestätigte Nutzdaten der letzten 15 Sekunden. Pegel: zuletzt gemeldete Spitze. Alle Räume verwenden dieselbe Upload-Skala.</p>
+      <p class="live-status" id="liveMessage" data-i18n="admin.live_loading">Verbindungen werden geladen …</p>
+      <div id="liveRooms"></div>
+    </section>
     <div id="overviewDashboard" class="overview-dashboard" aria-label="Aufnahmenübersicht">
       <div class="overview-card"><div class="label">Aufnahmen</div><div class="value" id="overviewRecordings">–</div><div class="detail" id="overviewRecordingsDetail">Wird geladen</div></div>
       <div class="overview-card"><div class="label">Räume</div><div class="value" id="overviewRooms">–</div><div class="detail" id="overviewRoomsDetail">Wird geladen</div></div>
@@ -871,7 +916,17 @@
       <h2 data-i18n="ux.auth_tab">Benutzer und Anmeldung</h2>
       <p class="sub" data-i18n="ux.auth_intro">Lokale Konten, Gruppenrechte und OpenID Connect zentral verwalten.</p>
     </div>
-    <div class="panel" id="auth-management"></div>
+    <div id="auth-management">
+      <div id="auth-toolbar"></div>
+      <section class="panel" aria-labelledby="auth-login-heading">
+        <h3 id="auth-login-heading" data-i18n="ux.auth_login_settings">Anmeldeoptionen</h3>
+        <p class="sub" data-i18n="ux.auth_login_settings_hint">Wähle aus, welche Anmeldewege auf der Login-Seite verfügbar sind.</p>
+        <div id="auth-login-options"></div>
+      </section>
+      <section class="panel" id="auth-directory" aria-labelledby="auth-directory-heading">
+        <h3 id="auth-directory-heading" data-i18n="ux.auth_directory">Benutzer und Gruppen</h3>
+      </section>
+    </div>
     <noscript><p data-i18n="ux.auth_javascript_required">Bitte JavaScript aktivieren, um dich anzumelden.</p></noscript>
   </section>
 
@@ -891,6 +946,28 @@
         <input type="text" id="brandName" placeholder="Podcast Studio"
                style="width:220px;background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font:inherit">
       </div>
+      <section class="social-preview-settings" aria-labelledby="socialPreviewHeading">
+        <h4 id="socialPreviewHeading" data-i18n="admin.social_preview">Link preview</h4>
+        <p class="desc" data-i18n="admin.social_preview_help">Customize the title, description and image shown when the public share link is posted to chat or social media.</p>
+        <div class="social-fields">
+          <label class="field-stack"><span data-i18n="admin.social_title">Preview title</span><input type="text" id="socialTitle" maxlength="120" autocomplete="off"></label>
+          <label class="field-stack"><span data-i18n="admin.social_description">Preview description</span><textarea id="socialDescription" maxlength="300" rows="3"></textarea><small><span id="socialDescriptionCount">0</span>/300</small></label>
+        </div>
+        <div class="social-preview-tools">
+          <div class="social-card-preview" id="socialCardPreview" aria-label="Open Graph card preview">
+            <img id="socialImagePreview" alt="" hidden>
+            <div class="social-image-empty" id="socialImageEmpty" data-i18n="admin.social_image_empty">No preview image uploaded</div>
+            <div class="social-card-copy"><strong id="socialCardTitle">Podcast Studio</strong><span id="socialCardDescription"></span><small id="socialCardDomain"></small></div>
+          </div>
+          <div class="social-upload-controls">
+            <label class="btn file-btn" for="socialImageFile"><span data-i18n="admin.social_image_choose">Upload preview image</span><input type="file" id="socialImageFile" accept="image/jpeg,image/png"></label>
+            <button class="btn btn-ghost" id="socialImageClear" type="button" data-i18n="admin.social_image_remove">Remove image</button>
+            <span class="cfg-status" id="socialImageStatus" role="status" aria-live="polite"></span>
+            <p class="desc" data-i18n="admin.social_image_help">JPEG or PNG, up to 5 MB. Recommended 1200 × 630 px. The image is publicly accessible so link-preview services can fetch it.</p>
+          </div>
+        </div>
+        <p class="social-share-link"><span data-i18n="admin.social_share_link">Safe public link to share:</span> <a id="socialShareLink" href="/share">/share</a></p>
+      </section>
       <div class="cfg-row">
         <div><label id="brandFaviconLabel" data-i18n="admin.favicon">Favicon</label><div class="desc" data-i18n="admin.favicon_help">Gilt für die gesamte Anwendung. Unterstützt werden PNG, SVG, ICO und WebP bis 2 MB.</div><div class="asset-state" id="brandFaviconState" role="status" aria-live="polite"><span class="asset-none">Nichts hochgeladen</span></div></div>
         <label class="btn file-btn" for="brandFaviconFile"><span data-i18n="admin.choose_file">Datei auswählen</span><input type="file" id="brandFaviconFile" accept="image/png,image/svg+xml,image/x-icon,image/webp" aria-describedby="brandFaviconState"></label>
@@ -966,6 +1043,20 @@
             <label class="btn file-btn" for="presetLogoFile">Logo auswählen<input type="file" id="presetLogoFile" accept="image/png,image/jpeg,image/svg+xml,image/webp"></label>
             <button class="btn btn-ghost" id="presetLogoClear" type="button">Entfernen</button>
           </div>
+          <section class="social-preview-settings" aria-labelledby="presetSocialHeading">
+            <h4 id="presetSocialHeading" data-i18n="admin.theme_preview">Chat-Vorschau dieses Raum-Themes</h4>
+            <p class="desc" data-i18n="admin.theme_preview_help">Leere Felder erben den globalen Standard. Bild und Text sind öffentlich. Speichere neue Themes vor dem Bild-Upload.</p>
+            <div class="social-fields">
+              <label class="field-stack"><span data-i18n="admin.social_title">Vorschautitel</span><input id="presetSocialTitle" maxlength="120"></label>
+              <label class="field-stack"><span data-i18n="admin.social_description">Beschreibung</span><textarea id="presetSocialDesc" rows="3" maxlength="300"></textarea></label>
+            </div>
+            <div class="preset-logo-tools"><label class="btn file-btn" for="presetSocialFile"><span data-i18n="admin.social_image_choose">Vorschaubild auswählen</span><input type="file" id="presetSocialFile" accept="image/jpeg,image/png"></label>
+              <button type="button" class="btn btn-ghost" id="presetSocialClear" data-i18n="admin.theme_inherit_image">Globales Bild verwenden</button>
+              <a id="presetSocialLink" target="_blank" rel="noopener noreferrer" data-i18n="admin.theme_preview_open">Gespeicherte Vorschau öffnen</a></div>
+            <p class="desc" data-i18n="admin.social_image_help">JPEG oder PNG bis 5 MB; empfohlen: 1200 × 630 Pixel.</p>
+            <img id="presetSocialImg" alt="" hidden>
+            <span class="cfg-status" id="presetSocialStatus" role="status"></span>
+          </section>
           <div class="preset-editor-actions"><button class="btn btn-primary" id="saveRoomPreset" type="button">Preset speichern</button><button class="btn btn-ghost" id="cancelRoomPreset" type="button">Abbrechen</button><button class="btn btn-danger" id="deleteRoomPreset" type="button">Preset löschen</button></div>
         </div>
       </section>
@@ -1263,6 +1354,9 @@
       $('cfgClipDbfs').value    = cfg.clip_threshold_dbfs ?? -1;
       $('cfgClipSamples').value = cfg.clip_min_samples ?? 3;
       receiveBrandName(cfg.brand_name || 'Podcast Studio');
+      $('socialTitle').value = cfg.social_title || '';
+      $('socialDescription').value = cfg.social_description || 'Join our online podcast studio for a remote recording session.';
+      updateSocialCard();
       if (cfg.locale) { initialLocale = cfg.locale; $('cfgLocale').value = cfg.locale; }
       if (cfg.brand_color) $('brandColor').value = cfg.brand_color;
     } catch (err) {
@@ -1306,7 +1400,7 @@
     try {
       const res = await apiFetch(`${SERVER}/admin/config`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ brand_name: name }),
+        body: JSON.stringify({ brand_name: name, social_title: $('socialTitle').value.trim(), social_description: $('socialDescription').value.trim() }),
       });
       if (!res.ok) throw new Error(await errText(res));
       const data = await res.json();
@@ -1317,10 +1411,80 @@
       if (window.__BRANDING__) window.__BRANDING__.name = stored;
       await refreshBrandingAssets();
       flash($('brandIdentityStatus'), window.OpenPodcastI18n.t('admin.identity_saved'));
+      flash($('brandIdentityStatus'), window.OpenPodcastI18n.t('admin.identity_saved'));
     } catch (err) {
       flash($('brandIdentityStatus'), PodcastUX.error(err), false);
     } finally { button.disabled = false; }
   });
+
+  const socialDefaultDescription = 'Join our online podcast studio for a remote recording session.';
+  let socialImageAsset = null;
+  let socialPreviewObjectUrl = null;
+  function updateSocialCard(imageUrl = null) {
+    const title = $('socialTitle')?.value.trim() || $('brandName')?.value.trim() || 'Podcast Studio';
+    const description = $('socialDescription')?.value.trim() || socialDefaultDescription;
+    if (!$('socialCardTitle')) return;
+    $('socialCardTitle').textContent = title;
+    $('socialCardDescription').textContent = description;
+    $('socialDescriptionCount').textContent = String(($('socialDescription').value || '').length);
+    $('socialCardDomain').textContent = location.host;
+    if (imageUrl === null) imageUrl = socialImageAsset?.url || '';
+    const img = $('socialImagePreview'), empty = $('socialImageEmpty');
+    if (imageUrl) { img.src = imageUrl; img.hidden = false; empty.hidden = true; }
+    else { img.removeAttribute('src'); img.hidden = true; empty.hidden = false; }
+    $('socialShareLink').href = location.origin + '/share';
+    $('socialShareLink').textContent = location.origin + '/share';
+  }
+  $('socialTitle').addEventListener('input', () => updateSocialCard());
+  $('socialDescription').addEventListener('input', () => updateSocialCard());
+  $('brandName').addEventListener('input', () => updateSocialCard());
+  async function loadSocialImage() {
+    try {
+      const res = await fetch('/branding', {cache:'no-store'});
+      if (!res.ok) return;
+      const brand = await res.json();
+      socialImageAsset = brand.social_image ? {url:brand.social_image} : null;
+      updateSocialCard();
+    } catch {}
+  }
+  $('socialImageFile').addEventListener('change', async event => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!['image/jpeg','image/png'].includes(file.type) || file.size > 5*1024*1024) {
+      flash($('socialImageStatus'), window.OpenPodcastI18n.t('admin.social_invalid_file'), false);
+      event.target.value = ''; return;
+    }
+    if (socialPreviewObjectUrl) URL.revokeObjectURL(socialPreviewObjectUrl);
+    socialPreviewObjectUrl = URL.createObjectURL(file);
+    updateSocialCard(socialPreviewObjectUrl);
+    flash($('socialImageStatus'), window.OpenPodcastI18n.t('admin.social_uploading'));
+    const body = new FormData(); body.append('file',file);
+    try {
+      const res = await apiFetch(`${SERVER}/admin/branding/opengraph-image`,{method:'POST',body});
+      if (!res.ok) { let detail='HTTP '+res.status; try { detail=(await res.json()).detail||detail; } catch {} throw new Error(detail); }
+      const result = await res.json();
+      socialImageAsset = result.asset;
+      updateSocialCard();
+      flash($('socialImageStatus'), window.OpenPodcastI18n.t('admin.social_uploaded'));
+    } catch (err) {
+      socialImageAsset = null;
+      updateSocialCard();
+      flash($('socialImageStatus'), window.OpenPodcastI18n.t('admin.social_upload_failed').replace('{error}',err.message), false);
+    } finally {
+      if (socialPreviewObjectUrl) URL.revokeObjectURL(socialPreviewObjectUrl);
+      socialPreviewObjectUrl = null; event.target.value = '';
+    }
+  });
+  $('socialImageClear').addEventListener('click', async () => {
+    const button=$('socialImageClear'); button.disabled=true;
+    try {
+      const res=await apiFetch(`${SERVER}/admin/branding/opengraph-image`,{method:'DELETE'});
+      if (!res.ok) throw new Error('HTTP '+res.status);
+      socialImageAsset=null; updateSocialCard(); flash($('socialImageStatus'),window.OpenPodcastI18n.t('admin.social_removed'));
+    } catch(err) { flash($('socialImageStatus'),window.OpenPodcastI18n.t('admin.social_remove_failed').replace('{error}',err.message),false); }
+    finally {button.disabled=false;}
+  });
+  loadSocialImage();
 
   // ── Branding ─────────────────────────────────────────────────────────────
   // Punkt 7: Logo und Favicon sind verwaltete Dateien. Sie werden sofort
@@ -1647,7 +1811,45 @@
     if(!roomPresets.length){box.innerHTML='<div class="empty" style="grid-column:1/-1;padding:24px">Noch keine Raum-Presets. Lege eine Marke an, die Hosts beim Erstellen auswählen können.</div>';return;}
     box.innerHTML=roomPresets.map(p=>`<article class="preset-card"><div class="preset-card-head"><div class="preset-logo">${p.logo?`<img src="${esc(p.logo)}" alt="Logo ${esc(p.name)}">`:`<span>${esc(presetInitials(p.name))}</span>`}</div><div><div class="preset-card-name">${esc(p.name)}</div><div class="preset-card-meta">${p.appearance==='light'?'Helles':'Dunkles'} Gast-Theme</div></div></div><div class="preset-swatches" aria-label="Farben"><span class="preset-swatch" style="background:${esc(p.bg)}"></span><span class="preset-swatch" style="background:${esc(p.text)}"></span><span class="preset-swatch" style="background:${esc(p.brand_color)}"></span></div><div class="preset-card-actions"><button class="btn" type="button" data-edit-preset="${esc(p.id)}">Bearbeiten</button></div></article>`).join('');
   }
+  const trLive = key => window.OpenPodcastI18n.t('admin.' + key);
+  function presetSocialControls(p) {
+    const image = p?.social_image || '';
+    $('presetSocialFile').disabled = !p;
+    $('presetSocialClear').disabled = !p || !image;
+    $('presetSocialLink').hidden = !p;
+    if(p) $('presetSocialLink').href = '/share/theme/' + encodeURIComponent(p.id);
+    else $('presetSocialLink').removeAttribute('href');
+    const thumb = $('presetSocialImg');
+    const src = image || socialImageAsset?.url;
+    thumb.hidden = !src;
+    if (src) thumb.src = src; else thumb.removeAttribute('src');
+  }
+  async function updatePresetImage(file) {
+    const id = editingPresetId; if(!id) return;
+    const status = $('presetSocialStatus');
+    if(file && (!['image/jpeg','image/png'].includes(file.type) || file.size > 5*1024*1024)) {
+      status.textContent = trLive('social_invalid_file'); return;
+    }
+    $('presetSocialFile').disabled = $('presetSocialClear').disabled = true;
+    status.textContent = file ? trLive('social_uploading') : '';
+    try {
+      const opts = {method: file ? 'POST' : 'DELETE'};
+      if(file) {opts.body = new FormData(); opts.body.append('file',file);}
+      const res = await apiFetch('/admin/branding/preset/' + encodeURIComponent(id) + '/opengraph-image', opts);
+      if(!res.ok || res.redirected) throw Error('HTTP ' + res.status);
+      const data = await res.json(), p = roomPresets.find(item=>item.id===id);
+      if(p) p.social_image = data.asset?.url || '';
+      if(editingPresetId === id) status.textContent = trLive(file ? 'social_uploaded' : 'social_removed');
+    } catch(e) { if(editingPresetId === id) status.textContent = trLive(file ? 'social_upload_failed' : 'social_remove_failed').replace('{error}',e.message); }
+    finally { if(editingPresetId === id) presetSocialControls(roomPresets.find(item=>item.id===id)); }
+  }
+  $('presetSocialFile').addEventListener('change', e => {const file=e.target.files[0]; e.target.value=''; if(file) updatePresetImage(file);});
+  $('presetSocialClear').addEventListener('click', () => updatePresetImage(null));
   function openPresetEditor(p){
+    $('presetSocialTitle').value = p?.social_title || '';
+    $('presetSocialDesc').value = p?.social_description || '';
+    $('presetSocialStatus').textContent = '';
+    presetSocialControls(p);
     editingPresetId=p&&p.id||'';
     $('presetName').value=p&&p.name||'';$('presetAppearance').value=p&&p.appearance||'dark';$('presetColor').value=p&&p.brand_color||'#30a46c';$('presetBg').value=p&&p.bg||'#0f1115';$('presetText').value=p&&p.text||'#e8eaed';$('presetOn').value=p&&p.on_brand||'#ffffff';
     $('deleteRoomPreset').style.display=editingPresetId?'inline-flex':'none';$('presetLogoFile').disabled=!editingPresetId;$('presetLogoClear').disabled=!editingPresetId;
@@ -1659,7 +1861,7 @@
   $('newRoomPreset').addEventListener('click',()=>openPresetEditor(null));$('cancelRoomPreset').addEventListener('click',closePresetEditor);
   $('roomPresetList').addEventListener('click',e=>{const b=e.target.closest('[data-edit-preset]');if(b)openPresetEditor(roomPresets.find(p=>p.id===b.dataset.editPreset));});
   $('presetAppearance').addEventListener('change',e=>{if(e.target.value==='light'){$('presetBg').value='#f6f7f9';$('presetText').value='#15171b';}else{$('presetBg').value='#0f1115';$('presetText').value='#e8eaed';}});
-  $('saveRoomPreset').addEventListener('click',async()=>{const name=$('presetName').value.trim();if(!name){flash($('brandStatus'),'Bitte einen Anzeigenamen für das Preset eingeben.',false);return;}const wasNew=!editingPresetId;const id=editingPresetId||('preset-'+Date.now().toString(36));const previous=roomPresets.find(p=>p.id===id)||{};const next={...previous,id,name,appearance:$('presetAppearance').value,brand_color:$('presetColor').value,bg:$('presetBg').value,text:$('presetText').value,on_brand:$('presetOn').value};roomPresets=roomPresets.filter(p=>p.id!==id).concat(next);editingPresetId=id;try{await persistPresets('✔ Raum-Preset gespeichert.');if(wasNew){const saved=roomPresets.find(p=>p.id===id)||next;openPresetEditor(saved);flash($('brandStatus'),'✔ Preset angelegt. Du kannst jetzt das Logo hochladen.');}else closePresetEditor();}catch(err){flash($('brandStatus'),'Fehler: '+err.message,false);}});
+  $('saveRoomPreset').addEventListener('click',async()=>{const name=$('presetName').value.trim();if(!name){flash($('brandStatus'),'Bitte einen Anzeigenamen für das Preset eingeben.',false);return;}const wasNew=!editingPresetId;const id=editingPresetId||('preset-'+Date.now().toString(36));const previous=roomPresets.find(p=>p.id===id)||{};const next={...previous,id,name,social_title:$('presetSocialTitle').value.trim(),social_description:$('presetSocialDesc').value.trim(),appearance:$('presetAppearance').value,brand_color:$('presetColor').value,bg:$('presetBg').value,text:$('presetText').value,on_brand:$('presetOn').value};roomPresets=roomPresets.filter(p=>p.id!==id).concat(next);editingPresetId=id;try{await persistPresets('✔ Raum-Preset gespeichert.');if(wasNew){const saved=roomPresets.find(p=>p.id===id)||next;openPresetEditor(saved);flash($('brandStatus'),'✔ Preset angelegt. Du kannst jetzt das Logo hochladen.');}else closePresetEditor();}catch(err){flash($('brandStatus'),'Fehler: '+err.message,false);}});
   $('deleteRoomPreset').addEventListener('click',async()=>{if(!editingPresetId||!confirm('Dieses Preset löschen? Bestehende Zuordnungen fallen auf das globale Branding zurück.'))return;roomPresets=roomPresets.filter(p=>p.id!==editingPresetId);try{await persistPresets('✔ Raum-Preset gelöscht.');closePresetEditor();}catch(err){flash($('brandStatus'),'Fehler: '+err.message,false);}});
   $('presetLogoFile').addEventListener('change',async e=>{const file=e.target.files&&e.target.files[0];if(!file||!editingPresetId)return;const body=new FormData();body.append('file',file);try{const res=await apiFetch(`${SERVER}/admin/branding/preset/${editingPresetId}/logo`,{method:'POST',body});if(!res.ok)throw new Error('HTTP '+res.status);await loadPresets();const p=roomPresets.find(x=>x.id===editingPresetId);renderPresetLogo(p);renderRoomPresets();flash($('brandStatus'),'✔ Preset-Logo gespeichert.');}catch(err){flash($('brandStatus'),'Logo-Upload fehlgeschlagen: '+err.message,false);}finally{e.target.value='';}});
   $('presetLogoClear').addEventListener('click',async()=>{if(!editingPresetId)return;try{await apiFetch(`${SERVER}/admin/branding/preset/${editingPresetId}/logo`,{method:'DELETE'});await loadPresets();renderPresetLogo(roomPresets.find(x=>x.id===editingPresetId));renderRoomPresets();flash($('brandStatus'),'✔ Preset-Logo entfernt.');}catch(err){flash($('brandStatus'),'Fehler: '+err.message,false);}});
@@ -2628,6 +2830,56 @@
   loadPresets();
 
 
+  function niceUploadScale(max) {
+    const order = 10 ** Math.floor(Math.log10(Math.max(100, max)));
+    return ([1, 2, 5, 10].find(n => order * n >= max) || 10) * order;
+  }
+  function renderLive(data) {
+    const rooms = data.rooms, t = trLive;
+    const nf = new Intl.NumberFormat(window.OpenPodcastI18n.locale, {maximumFractionDigits: 1});
+    const num = n => nf.format(n), na = '—';
+    let total = 0, max = 0;
+    for (const room of rooms) for (const g of room.guests) {total++; max = Math.max(max, g.kbps ?? 0);}
+    const scale = niceUploadScale(max);
+    const meter = (val, ratio, kind='') => `${val}<span class="meter ${kind}" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, ratio*100))}%"></i></span>`;
+    $('liveSummary').textContent = `${t('live_rooms')}: ${rooms.length} · ${t('live_guests')}: ${total}`;
+    $('liveMessage').textContent = rooms.length ? `${t('live_updated')} ${new Date(data.time_ms).toLocaleTimeString(window.OpenPodcastI18n.locale)} · ${t('live_scale')}: 0–${num(scale)} kbit/s` : t('live_empty');
+    $('liveMessage').removeAttribute('data-i18n');
+    const stateKeys = ['idle','starting','recording','stopping','uploading','finalizing','done','error'];
+    const cols = ['live_guest','live_state','live_rate','live_peak','live_queue','live_retries','live_age'];
+    const html = rooms.map(r => {
+      const rows = r.guests.map(g => {
+        const peak = g.peak == null ? null : Math.max(-60,20*Math.log10(Math.max(1e-8,g.peak)));
+        const state = g.stale ? 'live_stale' : stateKeys.includes(g.state) ? 'live_'+g.state : 'live_wait';
+        return `<tr><th scope="row" translate="no">${esc(g.name)}</th><td>${esc(t(state))}</td><td>${g.kbps == null ? na : meter(num(g.kbps),g.kbps/scale)}</td><td>${peak == null ? na : meter((peak <= -60 ? '≤ ' : '')+num(peak),(peak+60)/60,'peak-meter')}</td><td>${g.queue ?? na}</td><td>${g.retries ?? na}</td><td>${g.age_s == null ? na : num(g.age_s)+' s'}</td></tr>`;
+      }).join('');
+      return `<section class="live-room"><div class="live-room-head"><h4 translate="no">${esc(r.room)}</h4><span class="live-note">${esc(t(r.recording?'live_recording':'live_open'))} · ${esc(t('live_hosts'))}: ${r.hosts} · ${esc(t('live_guests'))}: ${r.guests.length}</span></div>${rows ? `<div class="live-table-wrap" tabindex="0" role="region" aria-label="${esc(t('live_heading')+' · '+r.room)}"><table><thead><tr>${cols.map(k=>`<th scope="col">${esc(t(k))}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="live-note">${esc(t('live_no_guests'))}</p>`}</section>`;
+    }).join('');
+    replaceLiveContent($('liveRooms'), html);
+  }
+  let liveRequest = null, liveTimer;
+  function liveVisible(){return !document.hidden && !$('admin-panel-dashboard').hidden;}
+  async function pollLive() {
+    if(liveRequest || !liveVisible()) return;
+    const controller = new AbortController(); liveRequest = controller;
+    const timeout = setTimeout(()=>controller.abort(), 8000);
+    try {
+      const res = await apiFetch('/admin/live-rooms',{cache:'no-store',signal:controller.signal});
+      if(!res.ok) throw Error('HTTP '+res.status);
+      const data = await res.json(); if(liveVisible()) renderLive(data);
+    } catch(e) {
+      if(liveVisible()) {
+        $('liveMessage').removeAttribute('data-i18n');
+        $('liveMessage').textContent = trLive('live_error_fetch');
+        $('liveSummary').textContent=''; replaceLiveContent($('liveRooms'),'');
+      }
+    } finally {clearTimeout(timeout); liveRequest = null; clearTimeout(liveTimer); if(liveVisible()) liveTimer = setTimeout(pollLive,4000);}
+  }
+  function scheduleLive(){clearTimeout(liveTimer); if(liveVisible()) pollLive(); else liveRequest?.abort();}
+  document.addEventListener('admin:tabchange',scheduleLive);
+  document.addEventListener('visibilitychange',scheduleLive);
+  scheduleLive();
+
   // ── Init ─────────────────────────────────────────────────────────────────
   loadLocales().then(loadConfig);
   loadTokens();
@@ -2641,7 +2893,7 @@
 })();
 </script>
 
-<script src="/jitsi/admin.js" defer></script>
+<script src="/calls/admin.js" defer></script>
 <script src="/assets/audio-profiles.js" defer></script>
 <script src="/auth/assets/auth-admin.js" defer></script>
 </body>
