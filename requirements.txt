@@ -1,0 +1,14 @@
+# Open Podcast runtime dependencies
+fastapi>=0.115,<1
+uvicorn[standard]>=0.35,<1
+websockets>=13,<16
+
+# Authentication / OIDC
+bcrypt>=4.1,<6
+itsdangerous>=2.2,<3
+Authlib>=1.8,<2
+argon2-cffi>=23.1,<26
+cryptography>=43,<47
+httpx2>=2,<3
+python-multipart>=0.0.9,<1
+python-dotenv>=1,<2
