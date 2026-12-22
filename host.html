@@ -121,7 +121,7 @@
 
   button.meta-pill { cursor: pointer; font: inherit;
     transition: border-color .15s, background .15s; }
-  button.meta-pill:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+  button.meta-pill:hover:not(:disabled) { border-color: var(--border-strong); background: var(--surface-hover); }
   button.meta-pill.active { border-color: var(--ok); color: var(--ok); }
   button.meta-pill.active b { color: var(--ok); }
   .guests { display: flex; flex-direction: column; gap: 10px; }
@@ -205,11 +205,6 @@
   .clip-tag.show { display: block; }
   .guest.is-clipping { outline: 1px solid var(--accent);
                        background: rgba(229,72,77,0.06); }
-  /* Startsperre: Begruendung unter dem Hauptknopf */
-  .gate-note { font-size: 13px; color: var(--warn); margin-top: 8px; }
-  .gate-note.blocked { color: var(--accent); }
-  .gate-note:empty { display: none; }
-
   /* Roadmap 5: Nur-Lesen-Zustand fuer zusaetzliche Host-Instanzen */
   .lock-bar {
     display: none; align-items: center; gap: 12px; flex-wrap: wrap;
@@ -331,147 +326,12 @@
   /* Etwas mehr Luft zur eigentlichen Liste */
   #guestHead { margin-top: 8px; }
   #guests { margin-top: 6px; }
-  .mk-row {
-    display: grid;
-    align-items: center;
-    gap: 10px;
-    font-size: 14px;
-
-    /* stabiles Zeilen-Raster: Zeit | Shifts | Typ | Notiz | Status | Delete */
-    grid-template-columns:
-      64px
-      192px
-      120px
-      minmax(220px, 1fr)
-      86px
-      84px;
-
-    padding: 8px 10px;
-    background: var(--panel2);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-  }
-
-  /* Zeit bleibt immer gleich breit, sauber lesbar */
-  .mk-row .mk-time {
-    font-variant-numeric: tabular-nums;
-    font-feature-settings: "tnum" 1;
-    font-weight: 700;
-    min-width: 64px;
-    color: var(--text);
-    justify-self: start;
-  }
-
-  /* Shift-Buttons als feste Gruppe, damit nichts springt (auch wenn Buttons fehlen) */
-  .mk-shifts {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 6px;
-    align-items: center;
-    justify-items: stretch;
-    min-width: 192px;
-  }
-  .mk-shifts.is-hidden { visibility: hidden; }
-
-  .mk-shift {
-    background: transparent;
-    border: 1px solid var(--border);
-    color: var(--muted);
-    cursor: pointer;
-    font-size: 12px;
-    padding: 6px 0;
-    border-radius: 8px;
-    text-align: center;
-    white-space: nowrap;
-  }
-  .mk-shift:hover { border-color: var(--border-strong); color: var(--text); }
-
-  /* Typ-Badge ist immer gleich breit; Text kann ellipsen */
-  .mk-row .mk-tag {
-    font-weight: 700;
-    padding: 3px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    font-size: 12px;
-    letter-spacing: .2px;
-
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 120px;
-
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .mk-row .mk-tag.ad      { color: #93c5fd; border-color: #3b82f6; }
-  .mk-row .mk-tag.cut_in  { color: #fca5a5; border-color: #ef4444; }
-  .mk-row .mk-tag.cut_out { color: #86efac; border-color: #22c55e; }
-
-  /* Notiz: nimmt den Rest, bleibt aber layout-stabil */
-  .mk-note {
-    width: 100%;
-    min-width: 0;
-    background: transparent;
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 7px 10px;
-    font: inherit;
-    font-size: 13px;
-    outline: none;
-  }
-  .mk-note:focus { border-color: var(--border-strong); }
-
-  /* Status-Badge: immer gleiche Spalte */
-  .mk-saved {
-    font-size: 12px;
-    color: var(--muted);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 2px 8px;
-    white-space: nowrap;
-    justify-self: start;
-    width: 86px;
-    text-align: center;
-  }
-
-  /* Delete: feste Button-Breite */
-  .mk-del {
-    background: none;
-    border: 1px solid var(--border);
-    color: var(--muted);
-    cursor: pointer;
-    font-size: 12px;
-    padding: 6px 10px;
-    border-radius: 8px;
-    white-space: nowrap;
-    width: 84px;
-    text-align: center;
-    justify-self: end;
-  }
-  .mk-del:hover { border-color: var(--border-strong); color: var(--text); }
-
-  /* Mobile: Aktionen runterbrechen, aber weiterhin Raster-stabil */
-  @media (max-width: 720px) {
-    .mk-row {
-      grid-template-columns: 64px 1fr 84px;
-      grid-template-areas:
-        "time tag del"
-        "shifts shifts del"
-        "note note note"
-        "saved saved saved";
-      row-gap: 8px;
-    }
-    .mk-row .mk-time { grid-area: time; }
-    .mk-row .mk-tag  { grid-area: tag; width: auto; justify-self: start; }
-    .mk-shifts { grid-area: shifts; min-width: 0; }
-    .mk-note   { grid-area: note; }
-    .mk-saved  { grid-area: saved; width: fit-content; }
-    .mk-del    { grid-area: del; justify-self: end; }
-  }
-
-  /* mk-del Styling ist oben als .mk-del definiert */
+  .mk-row { display:flex; align-items:baseline; flex-wrap:wrap; gap:8px 14px;
+    font-size:14px; padding:9px 12px; background:var(--panel2); border-inline-start:4px solid var(--brand); }
+  .mk-row time { font: 600 14px ui-monospace,monospace; }
+  .mk-row span { overflow-wrap:anywhere; color:var(--muted); }
+  #markerEditor { text-decoration:none; color:var(--text); border:1px solid var(--border); padding:7px 12px; border-radius:8px; }
+  #markerEditor:hover { background:var(--surface-hover); }
 </style>
 <!-- Branding zuletzt: ueberschreibt die :root-Defaults oben. -->
 <!--BRANDING-->
@@ -499,7 +359,6 @@
       <button class="meta-pill" id="modeBtn" data-lock-control>Modus: <b id="modeVal">—</b></button>
       <span class="meta-pill" id="clockPill">Server-Offset: <b>—</b></span>
     </div>
-    <div class="gate-note" id="gateNote" role="status" aria-live="polite"></div>
   </div>
 
   <!-- Roadmap 5: Read-only-Banner fuer zusaetzliche Host-Instanzen -->
@@ -524,9 +383,6 @@
       <span class="conn-legend">Schnellmarken während der Aufnahme — werden im Raum gespeichert.</span>
     </div>
     <div class="row" id="markerBar">
-      <button class="mk mk-ad"      data-kind="ad"      disabled>Werbung</button>
-      <button class="mk mk-cutout"  data-kind="cut_out" disabled>Schnitt out</button>
-      <button class="mk mk-cutin"   data-kind="cut_in"  disabled>Schnitt in</button>
       <span class="sub" id="markerHint">Marker sind nur während einer laufenden Aufnahme aktiv.</span>
     </div>
     <div id="markerList" role="list" aria-label="Marker dieser Aufnahme" class="marker-list">
@@ -534,9 +390,7 @@
     </div>
 
     <div class="row" style="margin-top:12px;gap:10px;align-items:center">
-      <span class="sub" style="min-width:120px">Aufnahme</span>
-      <select id="markerSession" style="min-width:220px;max-width:420px"></select>
-      <span class="sub" id="markerSessionHint"></span>
+      <a id="markerEditor" href="/editor" target="_blank" rel="noopener" data-i18n="ux.editor_open">Marker-Editor</a>
     </div>
   </div>
 
@@ -567,8 +421,8 @@
   </div>
 
   <div class="panel">
-    <b>Aufnahme-Historie</b>
-    <div id="history">Lade…</div>
+    <b data-i18n="host.history">Aufnahme-Historie</b>
+    <div id="history"><div id="historyLoading" class="empty" role="status" aria-live="polite" data-i18n="host.loading_history">Lade…</div></div>
   </div>
 </div>
 
@@ -633,7 +487,7 @@
     return id;
   })();
 
-  // Retain call modes and status; there is no separate end-call action.
+  document.getElementById('markerEditor').href='/editor?room='+encodeURIComponent(room);
   window.openPodcastHostCall = PodcastJitsi.mountHost({
     room, clientId: () => CLIENT_ID, canControl: () => lockMode === 'control'
   });
@@ -735,7 +589,7 @@
 
   function handleMarkerResult(msg) {
     if (!msg.ok) {
-      $('statusLine').textContent = msg.detail || 'Marker konnte nicht gesetzt werden.';
+      $('statusLine').textContent = PodcastUX.error(new Error(msg.detail || 'ux.marker_not_live'));
     }
   }
 
@@ -1482,64 +1336,8 @@
       const joinedClients = new Set((data.guests || []).map(g => g.client_id).filter(Boolean));
       renderLobby((data.lobby || []).filter(row => !joinedClients.has(row.client_id)));
 
-      // Marker-UI. Fix (Review): Frueher liefen hier pro Status-Push bis zu ZWEI
-      // zusaetzliche HTTP-Requests -- bei 2s-Takt und mehreren offenen Host-Tabs
-      // spuerbare Last. Der Server liefert die Marker der laufenden Session und
-      // die Liste bekannter Sessions jetzt direkt im Status-Push mit.
-      // Nachgeladen wird nur noch, wenn im Dropdown eine ANDERE (historische)
-      // Session gewaehlt ist, deren Marker wir noch nicht gepuffert haben.
-      if (Array.isArray(data.marker_sessions)) {
-        const liveMarkerSessions = new Set(data.marker_sessions.map(s => String(s || '')).filter(Boolean));
-        for (const sid of [...markerStore.bySession.keys()]) {
-          if (!liveMarkerSessions.has(String(sid)) && String(sid) !== String(data.session || '')) {
-            markerStore.bySession.delete(sid);
-            markerStore.sessionMeta.delete(sid);
-            markerFetchDone.delete(String(sid));
-            if (markerSessionUserChoice === String(sid)) markerSessionUserChoice = '';
-          }
-        }
-        for (const entry of (data.recording_sessions || [])) {
-          const sid = String(entry.session || '');
-          if (sid) {
-            markerStore.sessionMeta.set(sid, entry);
-            if (!markerStore.bySession.has(sid)) markerStore.bySession.set(sid, []);
-          }
-        }
-        for (const sid of data.marker_sessions) {
-          const k = String(sid || '');
-          if (k && !markerStore.bySession.has(k)) markerStore.bySession.set(k, []);
-        }
-        markerStore._sessionsLoaded = true;
-      } else {
-        await loadMarkerSessionsOnce();
-      }
-
-      // Marker der laufenden Session kommen ohne Extra-Request mit.
       currentSessionId = String(data.session || '');
-      if (data.session && Array.isArray(data.markers)) {
-        markerStore.bySession.set(String(data.session), data.markers);
-      }
-
-      if (Array.isArray(data.recording_sessions)) {
-        for (const entry of data.recording_sessions) {
-          const sid = String(entry.session || '');
-          if (sid) markerStore.sessionMeta.set(sid, entry);
-        }
-      }
-      // Session-Dropdown aktualisieren (aktueller Status + bekannte Sessions)
-      updateMarkerSessionOptions(data.session);
-
-      // Nur fuer eine abweichende, noch ungepufferte Session nachladen.
-      const sid = String(($('markerSession') && $('markerSession').value) || '');
-      if (sid && sid !== String(data.session || '') && !markerFetchDone.has(sid)) {
-        markerFetchDone.add(sid);
-        try {
-          const mr = await apiFetch(`${SERVER}/host/markers/${room}?session=${encodeURIComponent(sid)}`, { cache: 'no-store' });
-          const md = await mr.json();
-          if (md && md.ok) markerStore.bySession.set(sid, md.markers || []);
-        } catch { markerFetchDone.delete(sid); }
-      }
-      renderMarkers(_markersForSelectedSession());
+      renderMarkers(data.markers || [], data.marker_categories || []);
 
       const gs = data.guests || [];
 
@@ -1553,7 +1351,9 @@
       renderRecordingProgress(data, gs);
 
       // Marker-Buttons nur bei bestaetigter laufender Aufnahme aktiv.
-      setMarkerButtonsEnabled(phase === 'live');
+      setMarkerButtonsEnabled(phase === 'live' && data.command?.action === 'start' &&
+        currentSessionId === data.command.session && gs.some(g => g.session === currentSessionId &&
+          g.connection === 'online' && g.state === 'recording'));
 
       // Startsperre anwenden, solange keine Aufnahme laeuft.
       applyGateToButton();
@@ -1565,7 +1365,6 @@
         $('modeBtn').classList.toggle('active', !audioOnly);
       }
 
-      syncCommandState(data.command);
     } catch (err) {
       // Render errors must not interrupt reconnection or guest updates.
       console.error('Render-Fehler in renderStatus:', err);
@@ -1666,6 +1465,7 @@
   // fuer die steuernde Instanz moeglich -- ein Read-only-Panel darf eine
   // laufende Aufnahme nicht beenden.
   function setControlsEnabled(on) {
+    if (!on) setMarkerButtonsEnabled(false);
     document.querySelectorAll('[data-lock-control]').forEach(el => {
       el.disabled = !on;
       if (!on) el.title = 'Nur-Lesen-Modus: eine andere Host-Instanz steuert diesen Raum.';
@@ -1708,28 +1508,24 @@
   });
 
   function applyGateToButton() {
-    const note = $('gateNote');
     if (lockMode !== 'control' || !wsConnected) {
       clearStopConfirmation();
       mainBtn.disabled = true;
+      mainBtn.removeAttribute('title');
       return;
     }
-    // Nur der Startvorgang ist durch das Gäste-Gate gesperrt.
+    // Nur der Startvorgang ist durch das Gäste-Gate gesperrt; die Begruendung
+    // bleibt ausschliesslich als Mouseover-Titel am Start-Button verfuegbar.
     if (recording || phase !== 'idle') {
-      if (note) { note.textContent = ''; note.className = 'gate-note'; }
+      mainBtn.removeAttribute('title');
       return;
     }
     if (lastGate.ok) {
       mainBtn.disabled = false;
       mainBtn.removeAttribute('title');
-      if (note) { note.textContent = ''; note.className = 'gate-note'; }
     } else {
       mainBtn.disabled = true;
       mainBtn.title = lastGate.detail;
-      if (note) {
-        note.className = 'gate-note blocked';
-        note.textContent = lastGate.detail;
-      }
     }
   }
 
@@ -1745,6 +1541,7 @@
     // A stop can originate in another host tab or in server/call orchestration.
     // Do not depend on this tab having clicked the stop button.
     if (cmd.action === 'stop' && (recording || phase !== 'idle')) {
+      setMarkerButtonsEnabled(false);
       clearStopConfirmation();
       phase = 'stopping';
       clearInterval(countdownTimer);
@@ -1800,7 +1597,7 @@
       clearStopConfirmation();
       const previousPhase=phase;
       stopReturnPhase=previousPhase;
-      phase = 'stopping'; setMainButton('busy');
+      phase = 'stopping'; setMarkerButtonsEnabled(false); setMainButton('busy');
       try {
         await trigger('stop');
         $('statusLine').textContent = 'Stopp gesendet. Gäste beenden & sichern die letzten Chunks…';
@@ -1813,7 +1610,6 @@
     }
     clearStopConfirmation();
     if (!lastGate.ok) {
-      $('statusLine').textContent = lastGate.detail;
       applyGateToButton();
       return;
     }
@@ -1875,7 +1671,7 @@
     const current=guests.filter(g=>String(g.session||'')===session);
     const failed=current.filter(g=>g.state==='error');
     const running=online.filter(g=>String(g.session||'')===session&&g.state==='recording');
-    if(phase==='idle'&&running.length) {
+    if(phase==='idle'&&data.command?.action==='start'&&running.length) {
       recording=true;phase='live';
       recStartAt=Number(data.command?.start_at||data.server_time)-serverOffset;
       setMainButton('stop');
@@ -1918,6 +1714,7 @@
   function startRecordingUI(localStartMs) {
     // The countdown confirms only the scheduled command, not local capture.
     recording = true; phase = 'starting'; recStartAt = localStartMs;
+    currentSessionId='';$('markerList').replaceChildren();markerSignature=null;
     setMainButton('stop');
     $('statusLine').textContent = 'Startzeit erreicht — warte auf Aufnahmebestätigung der Gäste…';
     clearInterval(durTimer);durTimer=null;
@@ -1935,14 +1732,6 @@
   }
 
   // ---------- Marker ----------
-  const MK_LABEL = { ad: 'Werbung', cut_in: 'Schnitt in', cut_out: 'Schnitt out' };
-
-  // Marker-Historie pro Session im Browser puffern, damit Marker nach einer
-  // zweiten Aufnahme weiterhin einsehbar bleiben.
-  // Sessions, deren Marker bereits einmal per HTTP nachgeladen wurden
-  // (verhindert Wiederhol-Requests bei jedem Status-Push).
-  const markerFetchDone = new Set();
-
   // Drossel fuer die Token-UI (siehe renderStatus).
   let lastTokenUiRefresh = 0;
   function maybeRefreshTokenUI(force) {
@@ -1952,289 +1741,41 @@
     refreshRoomTokenUI().catch(() => {});
   }
 
-  const markerStore = {
-    // sessionId -> markers[]
-    bySession: new Map(),
-    sessionMeta: new Map(),
-    // sessionId -> lastSeenTs
-    seen: new Map(),
-  };
-
-  async function loadMarkerSessionsOnce() {
-    // Lädt bestehende Marker-Sessions aus der DB (für alte Räume, in denen aktuell
-    // keine Aufnahme läuft -> data.session ist leer, sonst bleibt das Dropdown leer).
-    if (markerStore._sessionsLoaded) return;
-    markerStore._sessionsLoaded = true;
-    try {
-      const res = await apiFetch(`${SERVER}/host/marker_sessions/${room}`, { cache: 'no-store' });
-      const data = await res.json();
-      const sessions = (data && data.sessions) ? data.sessions : [];
-      for (const s of sessions) {
-        const sid = String(s || '');
-        if (sid && !markerStore.bySession.has(sid)) markerStore.bySession.set(sid, []);
-      }
-    } catch {}
-  }
-
-  // Marker-Session-Auswahl: muss stabil bleiben, wenn der User eine ältere
-  // Aufnahme/Session auswählt. Dafür speichern wir die "User-Choice" separat
-  // vom aktuellen Live-Status (currentSession).
-  let markerSessionUserChoice = '';
-
-  // Signatur der zuletzt gerenderten Optionsliste. Nur wenn sich die Liste
-  // wirklich ändert, bauen wir das <select> neu auf. So kann ein Status-Push
-  // (alle ~2s) die native Dropdown-Auswahl nicht mehr zurücksetzen.
-  let markerSessionListSig = null;
-
-  function updateMarkerSessionOptions(currentSession) {
-    const sel = $('markerSession');
-    if (!sel) return;
-
-    // Aktuelle Session bevorzugen, aber auch alte Sessions anbieten.
-    const sessions = new Set();
-    if (currentSession) sessions.add(String(currentSession));
-    for (const s of markerStore.bySession.keys()) sessions.add(String(s));
-    const list = Array.from(sessions).filter(Boolean).sort((a, b) => {
-      const aa = (markerStore.sessionMeta.get(a) || {}).created_at || 0;
-      const bb = (markerStore.sessionMeta.get(b) || {}).created_at || 0;
-      return bb - aa;
-    });
-
-    // Aktuelle Auswahl (vor evtl. Rebuild) – single source of truth ist
-    // markerSessionUserChoice, sobald der User einmal gewählt hat.
-    const prev = sel.value ? String(sel.value) : '';
-
-    // Nur neu aufbauen, wenn sich die Optionsliste tatsächlich geändert hat.
-    // (Diffing über eine stabile Signatur.)
-    const sig = list.join('\u0001');
-    const listChanged = (sig !== markerSessionListSig);
-
-    if (listChanged) {
-      markerSessionListSig = sig;
-      sel.innerHTML = '';
-      for (const s of list) {
-        const opt = document.createElement('option');
-        opt.value = s;
-        const meta = markerStore.sessionMeta.get(s);
-        opt.textContent = meta && meta.label ? meta.label : `Aufnahme · ${s}`;
-        sel.appendChild(opt);
-      }
-    }
-
-    // Gewünschte Auswahl (Priorität):
-    // 1) explizite User-Wahl (persistiert über Status-Pushs)
-    // 2) bisherige Auswahl (falls noch vorhanden)
-    // 3) aktuelle Live-Session
-    // 4) neueste bekannte Session
-    const want = (markerSessionUserChoice || prev || String(currentSession || ''));
-
-    // sel.value NIEMALS bei jedem Render überschreiben. Nur setzen, wenn:
-    //   (a) noch gar nichts sinnvoll ausgewählt ist, oder
-    //   (b) die aktuell ausgewählte Session nicht mehr in der Liste existiert.
-    const curValid = prev && list.includes(prev);
-    let target = null;
-    if (!curValid) {
-      if (want && list.includes(want)) target = want;
-      else if (currentSession && list.includes(String(currentSession))) target = String(currentSession);
-      else if (list.length) target = list[0];
-    }
-
-    if (target !== null && target !== sel.value) {
-      // Telemetrie: nachvollziehen, warum die Auswahl geändert wurde.
-      try {
-        console.debug('[marker] selection changed', {
-          from: prev, to: target,
-          reason: !curValid ? 'current-not-in-list' : 'noop',
-          userChoice: markerSessionUserChoice, currentSession
-        });
-      } catch {}
-      sel.value = target;
-    }
-
-    // "Marker in WAV anwenden" ist nur sinnvoll, wenn eine Session gewählt ist.
-    const applyBtn = $('applyMarkersBtn');
-    if (applyBtn) applyBtn.disabled = !sel.value;
-
-    $('markerSessionHint').textContent = sel.value
-      ? (markerStore.sessionMeta.get(sel.value)?.label || `Aufnahme · ${sel.value}`)
-      : '';
-  }
-
-  function _markersForSelectedSession() {
-    const sel = $('markerSession');
-    const sid = sel && sel.value ? String(sel.value) : '';
-    if (!sid) return [];
-    return markerStore.bySession.get(sid) || [];
-  }
-
-  const mkFmt = ms => {
-    const s = Math.max(0, Math.floor(ms / 1000));
-    return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
-  };
-
+  let markerSignature=null, categorySignature=null;
   function setMarkerButtonsEnabled(on) {
+    on = !!on && lockMode === 'control' && wsConnected;
     document.querySelectorAll('#markerBar .mk').forEach(b => { b.disabled = !on; });
-    $('markerHint').textContent = on
-      ? 'Klicke, um an der aktuellen Stelle einen Marker zu setzen.'
-      : 'Marker sind nur während einer laufenden Aufnahme aktiv.';
+    $('markerHint').textContent = on ? PodcastUX.t('marker_click') : PodcastUX.t('marker_not_live');
   }
 
-  // Dropdown-Interaktion: Auswahl wechseln => Marker neu rendern
-  $('markerSession').addEventListener('change', () => {
-    // User-Auswahl merken, damit Status-Pushs die Auswahl nicht zurück auf
-    // die "aktuelle" Session drehen.
-    try { markerSessionUserChoice = String($('markerSession').value || ''); } catch {}
-
-    // Marker der neu gewaehlten Session einmalig nachladen duerfen.
-    try { markerFetchDone.delete(String($('markerSession').value || '')); } catch {}
-
-    renderMarkers(_markersForSelectedSession());
-    const applyBtn = $('applyMarkersBtn');
-    if (applyBtn) applyBtn.disabled = !$('markerSession').value;
-  });
-
-  function renderMarkers(markers) {
-    const box = $('markerList');
-    const canEditTime = (phase !== 'armed' && phase !== 'live');
-    if (!markers.length) {
-      box.innerHTML = '<div class="empty">Noch keine Marker gesetzt.</div>';
-      return;
+  function renderMarkers(markers, categories) {
+    const signature=JSON.stringify(categories);
+    if(signature!==categorySignature){
+      categorySignature=signature;
+      const buttons=categories.map(cat=>{
+        const b=PodcastUX.el('button',PodcastUX.markerLabel(cat),{type:'button',class:'mk','data-kind':cat.id});
+        b.disabled=true;b.style.borderColor=cat.color;return b;
+      });
+      $('markerBar').replaceChildren(...buttons,$('markerHint'));
     }
-
-    box.innerHTML = '';
-    for (const m of markers) {
-      const row = document.createElement('div');
-      row.className = 'mk-row';
-
-      const noteVal = (m.note || '');
-      const hasNote = !!noteVal.trim();
-
-      row.innerHTML = `
-        <span class="mk-time">${mkFmt(m.offset_ms || 0)}</span>
-        <div class="mk-shifts ${canEditTime ? '' : 'is-hidden'}" aria-hidden="${canEditTime ? 'false' : 'true'}">
-          <button class="mk-shift" data-id="${m.id}" data-delta="-5000" title="-5s" data-lock-control-dynamic>−5s</button>
-          <button class="mk-shift" data-id="${m.id}" data-delta="-1000" title="-1s" data-lock-control-dynamic>−1s</button>
-          <button class="mk-shift" data-id="${m.id}" data-delta="1000"  title="+1s" data-lock-control-dynamic>+1s</button>
-          <button class="mk-shift" data-id="${m.id}" data-delta="5000"  title="+5s" data-lock-control-dynamic>+5s</button>
-        </div>
-        <span class="mk-tag ${m.kind}">${escapeHtml(MK_LABEL[m.kind] || m.kind)}</span>
-        <input class="mk-note" data-id="${m.id}" type="text" data-lock-control-dynamic
-               value="${escapeHtml(noteVal)}"
-               placeholder="Notiz…"
-               title="${escapeHtml(noteVal)}"
-               aria-label="Notiz für Marker ${escapeHtml(MK_LABEL[m.kind] || m.kind)}" />
-        <span class="mk-saved" data-id="${m.id}" style="display:${hasNote ? 'inline' : 'none'}">notiert</span>
-        <button class="mk-del" data-id="${m.id}" title="Marker löschen" data-lock-control-dynamic>Löschen</button>`;
-
-      box.appendChild(row);
+    markers=markers.filter(m=>m.session===currentSessionId && m.room===room);
+    const next=JSON.stringify([currentSessionId,signature,markers]);
+    if(next===markerSignature)return;
+    markerSignature=next;
+    const box=$('markerList');box.replaceChildren();
+    if(!markers.length)box.append(PodcastUX.el('div',OpenPodcastI18n.t('host.no_markers'),{class:'empty'}));
+    for(const m of markers){
+      const cat=categories.find(c=>c.id===m.kind)||{id:m.kind};
+      const row=PodcastUX.el('div',undefined,{class:'mk-row',role:'listitem',translate:'no'});
+      if(cat.color)row.style.borderColor=cat.color;
+      row.append(PodcastUX.el('time',PodcastUX.markerTime(m.offset_ms)),PodcastUX.el('b',PodcastUX.markerLabel(cat)),PodcastUX.el('span',m.note));
+      box.append(row);
     }
-
-    reapplyLockToDynamic();
-
-    // Notizen speichern bei blur (mit kleinem, sichtbaren Feedback)
-    box.querySelectorAll('.mk-note').forEach(inp => {
-      let last = inp.value;
-
-      inp.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { inp.blur(); }
-      });
-
-      inp.addEventListener('blur', async () => {
-        const id = inp.dataset.id;
-        const val = (inp.value || '').trim();
-        if (val === (last || '').trim()) return;
-
-        inp.disabled = true;
-        try {
-          await apiFetch(`${SERVER}/host/marker/${id}/note`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ note: val }),
-          });
-          last = val;
-          const badge = box.querySelector(`.mk-saved[data-id="${id}"]`);
-          if (badge) {
-            badge.style.display = val ? 'inline' : 'none';
-            badge.textContent = 'gespeichert';
-            setTimeout(() => { badge.textContent = 'notiert'; }, 900);
-          }
-        } catch (err) {
-          console.error(err);
-          const badge = box.querySelector(`.mk-saved[data-id="${id}"]`);
-          if (badge) {
-            badge.style.display = 'inline';
-            badge.textContent = 'Fehler';
-            setTimeout(() => { badge.style.display = val ? 'inline' : 'none'; badge.textContent = 'notiert'; }, 1400);
-          }
-        } finally {
-          inp.disabled = false;
-        }
-      });
-    });
-
-    // Zeit verschieben (nur außerhalb der laufenden Aufnahme)
-    if (canEditTime) {
-      box.querySelectorAll('.mk-shift').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          const id = btn.dataset.id;
-          const delta = parseInt(btn.dataset.delta || '0', 10) || 0;
-          btn.disabled = true;
-          try {
-            await apiFetch(`${SERVER}/host/marker/${id}/shift`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ delta_ms: delta }),
-            });
-            // Der Server sendet nach dem Shift einen Status-Push -> Liste aktualisiert sich.
-          } catch (err) {
-            console.error(err);
-          } finally {
-            btn.disabled = false;
-          }
-        });
-      });
-    }
-
-    box.querySelectorAll('.mk-del').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        try {
-          // Marker-Loeschen laeuft ueber WebSocket; der Status-Push aktualisiert die Liste.
-          if (lockMode === 'readonly') return;
-          if (!wsSend({ type: 'marker_delete', id: btn.dataset.id })) {
-            console.error('Marker konnte nicht geloescht werden: keine Echtzeit-Verbindung.');
-          }
-        } catch (err) { console.error(err); }
-      });
-    });
   }
-
-  document.querySelectorAll('#markerBar .mk').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const kind = btn.dataset.kind;
-      btn.disabled = true;
-      try {
-        // Marker setzen laeuft ueber WebSocket; der Status-Push aktualisiert die Liste.
-        // Marker strikt an die laufende Aufnahme-Session binden -- nie nur an
-        // den aktuellen Raumzustand.
-        if (!currentSessionId) {
-          $('statusLine').textContent =
-            'Marker brauchen eine laufende Aufnahme-Session.';
-          return;
-        }
-        if (lockMode === 'readonly') {
-          $('statusLine').textContent = 'Nur-Lesen-Modus — Marker können nicht gesetzt werden.';
-          return;
-        }
-        if (!wsSend({ type: 'marker', kind, session: currentSessionId })) {
-          console.error('Marker fehlgeschlagen: keine Echtzeit-Verbindung.');
-        }
-      } catch (err) {
-        console.error('Marker fehlgeschlagen:', err);
-      } finally {
-        // Wird beim naechsten Status-Update korrekt je nach Phase gesetzt.
-        if (phase === 'armed' || phase === 'live') btn.disabled = false;
-      }
-    });
+  $('markerBar').addEventListener('click',e=>{
+    const button=e.target.closest('button[data-kind]');
+    if(!button||button.disabled||!currentSessionId||phase!=='live'||lockMode!=='control')return;
+    if(!wsSend({type:'marker',kind:button.dataset.kind,session:currentSessionId}))setMarkerButtonsEnabled(false);
   });
 
   // Historienkarten und Audio-Elemente bleiben ueber Auto-Refreshs hinweg
@@ -2315,6 +1856,7 @@
       const all = await res.json();
       const mine = all.filter(s => s.room === room && !s.deleted);
       const box = $('history');
+      box.querySelector('#historyLoading')?.remove();
 
       // Host-Historie ist bewusst sessionzentriert und MP3-only. Gastspuren,
       // WAV-Downloads und ZIP-Exporte werden hier weder verlinkt noch angezeigt.
@@ -2346,7 +1888,8 @@
           box.replaceChildren();
           const empty = document.createElement('div');
           empty.className = 'empty';
-          empty.textContent = 'Noch keine abgeschlossenen Aufnahmen.';
+          empty.dataset.i18n = 'host.no_recordings';
+          empty.textContent = window.OpenPodcastI18n.t('host.no_recordings');
           box.appendChild(empty);
         }
         return;
@@ -2371,7 +1914,8 @@
         box.replaceChildren();
         const error = document.createElement('div');
         error.className = 'empty';
-        error.textContent = 'Historie konnte nicht geladen werden.';
+        error.dataset.i18n = 'host.history_error';
+        error.textContent = window.OpenPodcastI18n.t('host.history_error');
         box.appendChild(error);
       }
     } finally {

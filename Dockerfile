@@ -1,35 +1,43 @@
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_NO_CACHE_DIR=1 \
     DATA_DIR=/data
 
 WORKDIR /app
 
-# ffmpeg supplies ffmpeg and ffprobe used by the recording pipeline.
+# ffmpeg wird für die Audioverarbeitung benötigt.
+# /data enthält die persistenten Anwendungsdaten.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 podcast \
+    && useradd --system --uid 10001 --gid podcast \
+       --home-dir /nonexistent \
+       --shell /usr/sbin/nologin podcast \
+    && mkdir -p /data \
+    && chown -R podcast:podcast /data
 
-COPY requirements.txt /tmp/requirements.txt
-RUN python -m pip install --no-cache-dir --upgrade pip \
-    && python -m pip install --no-cache-dir -r /tmp/requirements.txt \
-    && rm /tmp/requirements.txt
+COPY requirements-auth.txt /app/requirements-auth.txt
 
-RUN groupadd --system --gid 10001 openpodcast \
-    && useradd --system --uid 10001 --gid openpodcast \
-       --home-dir /app --no-create-home --shell /usr/sbin/nologin openpodcast \
-    && install -d -o openpodcast -g openpodcast /data
+RUN pip install --no-cache-dir -r /app/requirements-auth.txt
 
-# The repository root contains server.py, calls/, locale/ and the UI assets.
-COPY --chown=openpodcast:openpodcast . /app
+# Übernimmt server.py, die Projektmodule sowie calls/ und locale/.
+COPY . /app
 
-LABEL org.opencontainers.image.source="https://github.com/floriandvv/openpodcast"
+# A flat folder export has the same sources but loses subdirectories.
+# Restore the canonical layout in the image only for that build context.
+RUN set -eu; \
+    if [ ! -f calls/jitsi.py ]; then \
+        mkdir -p calls; \
+        mv jitsi.py mirotalk.py webhooks.py call.js admin.js \
+           mirotalk-podcast-config.js mod_openpodcast_lifecycle.lua calls/; \
+    fi; \
+    if [ ! -d locale ]; then mkdir -p locale; mv de.json en.json locale/; fi; \
+    test -r calls/admin.js && test -r calls/call.js && test -r locale/de.json && test -r locale/en.json
 
-USER openpodcast:openpodcast
+USER podcast
+
 EXPOSE 8000
-VOLUME ["/data"]
 
 CMD ["python", "server.py"]

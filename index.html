@@ -44,7 +44,7 @@
   .room-item {
     display: flex; align-items: center; justify-content: space-between;
     gap: 12px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     padding: 10px 4px;
     border-bottom: 1px solid var(--border);
   }
@@ -435,6 +435,7 @@ async function loadRooms() {
       </div>
       ${statusPill}
       ${lockPill}
+      <a class="enter readonly" href="/editor?room=${encodeURIComponent(r.room)}">${escapeHtml(OpenPodcastI18n.t('ux.editor_open'))}</a>
       <a class="${enterCls}" href="/host.html?room=${encodeURIComponent(r.room)}">${enterTxt}</a>
     `;
     box.appendChild(row);

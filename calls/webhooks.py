@@ -90,8 +90,11 @@ class JaaSWebhooks:
                 # No room-name guessing. Conferences are unique per local call.
                 row=c.execute("SELECT * FROM jitsi_calls WHERE provider='jaas' AND jaas_app_id=? AND conference=?",(app,conference)).fetchone()
                 if row and stamp>=row['created']-5:
-                    # Continue draining outstanding grants; a destroy event is not permission to reopen.
-                    c.execute("UPDATE jitsi_calls SET state=CASE WHEN state='closed' THEN 'closed' ELSE 'closing' END,remote_verified=1,provider_destroyed_at=MAX(provider_destroyed_at,?),revision=revision+CASE WHEN state='active' THEN 1 ELSE 0 END WHERE id=?",(stamp,row['id']))
+                    # A late event refers to that conference only. Presence and the
+                    # configured grace period decide when the local call is retired.
+                    c.execute("UPDATE jitsi_calls SET provider_destroyed_at=MAX(provider_destroyed_at,?) WHERE id=?",(stamp,row['id']))
+                    if stamp >= (row['grant_expires']+5 if row['grant_expires'] else row['created']):
+                        c.execute("UPDATE jitsi_calls SET remote_verified=1 WHERE id=?",(row['id'],))
         return {'ok':True,'duplicate':False}
 
     def summary(self, app_id, now=None):

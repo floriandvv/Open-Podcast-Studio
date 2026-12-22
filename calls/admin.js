@@ -28,7 +28,8 @@ const usageStatus=el('p','',{role:'status','aria-live':'polite'}),usageReload=el
 usageActions.append(usageReload,consoleLink);usage.append(dashboard,usageStatus,usageActions,el('p',t('jaas_mau_webhook_hint'),{class:'sub'}));
 // Provider configuration and operational usage deliberately live in different tabs.
 const usagePanel=document.getElementById('jitsi-usage-panel'),usageSlot=document.getElementById('jitsi-usage-slot');
-box.replaceChildren(el('h2',t('jitsi_settings')),form);
+const cleanup=el('section'),refresh=el('button',t('cleanup_refresh'),{class:'btn',type:'button'});
+box.replaceChildren(el('h2',t('jitsi_settings')),form,el('h3',t('cleanup_title')),cleanup,refresh);
 if(usageSlot)usageSlot.replaceChildren(usage);else box.append(usage);
 function visible(){
  publicFields.hidden=mode.value!=='public';jaasFields.hidden=mode.value!=='jaas';miroFields.hidden=mode.value!=='mirotalk';miroURL.required=mode.value==='mirotalk';
@@ -41,7 +42,22 @@ function lock(value){busy=value;for(const n of [mode,url,miroURL,appId,empty,abs
 function changed(){appId.setAttribute('aria-invalid','false');status.textContent=t('unsaved_changes');visible();}
 for(const n of [mode,url,miroURL,appId,empty,absence])n.addEventListener('change',changed);
 appId.addEventListener('input',changed);
-function apply(d){saved=d.settings;mode.value=saved.mode;url.value=saved.public_url;miroURL.value=saved.mirotalk_url||'';appId.value=saved.jaas_app_id||'';empty.value=saved.empty_room_grace_s??60;absence.value=saved.host_absence_grace_s??300;visible();status.textContent=d.active_sessions?t('settings_busy'):saved.mode==='mirotalk'&&!d.mirotalk_ready?t('mirotalk_incomplete'):saved.mode==='jaas'&&!d.jaas_ready?t('jaas_incomplete'):saved.mode==='self_hosted'&&!d.self_hosted_ready?t('self_incomplete'):t('saved');if(saved.mode==='jaas')loadUsage();}
+
+function showCleanup(rows=[]){
+  cleanup.replaceChildren();
+  if(!rows.length)cleanup.append(el('p',t('cleanup_empty'),{class:'sub'}));
+  for(const row of rows){
+    const text=row.close_error?window.OpenPodcastI18n.t(row.close_error).replace('{status}',String(row.close_http_status)):t('cleanup_pending');
+    const stage=row.state==='closed'?t('cleanup_stopped'):t('cleanup_pending');
+    const date=new Date(row.created*1000).toLocaleString(window.OpenPodcastI18n.locale);
+    const line=el('p',`${row.room} / ${row.provider} · ${date} · ${t('cleanup_attempts')}: ${row.close_attempts} · ${stage}`,{translate:'no'});
+    if(row.close_error)line.append(el('br'),document.createTextNode(text));
+    if(row.provider_destroyed_at && row.provider_destroyed_at>=row.grant_expires+5)line.append(el('br'),document.createTextNode(t('cleanup_verified')));
+    cleanup.append(line);
+  }
+}
+refresh.onclick=async()=>{refresh.disabled=true;try{showCleanup((await request('/api/calls/settings')).cleanup);}catch(e){PodcastUX.toast(error(e));}finally{refresh.disabled=false;}};
+function apply(d){showCleanup(d.cleanup);saved=d.settings;mode.value=saved.mode;url.value=saved.public_url;miroURL.value=saved.mirotalk_url||'';appId.value=saved.jaas_app_id||'';empty.value=saved.empty_room_grace_s??60;absence.value=saved.host_absence_grace_s??300;visible();status.textContent=d.active_sessions?t('settings_busy'):saved.mode==='mirotalk'&&!d.mirotalk_ready?t('mirotalk_incomplete'):saved.mode==='jaas'&&!d.jaas_ready?t('jaas_incomplete'):saved.mode==='self_hosted'&&!d.self_hosted_ready?t('self_incomplete'):t('saved');if(saved.mode==='jaas')loadUsage();}
 function showError(e){const text=error(e);status.textContent=t('configuration_not_saved')+' '+text;PodcastUX.toast(text,'error');if(e.message.includes('app_id')||e.message==='ux.jaas_enter_app_id'){appId.setAttribute('aria-invalid','true');appId.focus();}}
 async function load(){if(busy)return;lock(true);try{apply(await request('/api/calls/settings'));}catch(e){showError(e);}finally{lock(false);if(!saved)saveButton.disabled=true;}}
 async function save(e){e?.preventDefault();if(busy||!saved||!form.reportValidity())return;

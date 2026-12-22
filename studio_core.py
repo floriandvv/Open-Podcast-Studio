@@ -102,6 +102,8 @@ class Studio:
         self.uploads = api["UPLOADS"]
         self.path = self.root / "studio.sqlite3"
         self.lock = threading.RLock()
+        self.marker_wav_apply_lock = threading.Lock()
+        self.transfers = {}
         self.limit_lock = threading.Lock()
         self.guest_sockets = {}
         self.guest_socket_rooms = {}
@@ -257,7 +259,7 @@ class Studio:
         with self.a['_DB_LOCK'],self.a['_db_conn']() as c:
             invitation=c.execute('SELECT revoked,expires_at FROM guest_tokens WHERE id=?',(row['invitation_id'],)).fetchone()
         if not invitation or invitation['revoked'] or invitation['expires_at']<=time.time():return None
-        return dict(id=row['owner'],room=row['room'],token=value,expires_at=row['expires'],client_hash=row['client_hash'],session_kind='guest')
+        return dict(id=row['owner'],room=row['room'],token=value,expires_at=min(row['expires'],invitation['expires_at']),client_hash=row['client_hash'],session_kind='guest')
 
     def check_guest_client(self, token, client):
         if not isinstance(client,str) or not re.fullmatch(r'[0-9a-f]{64}',client):
@@ -297,7 +299,7 @@ class Studio:
                 # Keep historical owner and bearer fingerprint for pending pre-update chunks.
                 return dict(ok=True,token=resume,guest='g_'+current['id'],invitation_token=canonical['token'],legacy=True)
             digest=hashlib.sha256(client.encode()).hexdigest()
-            expires=time.time()+max(1,min(365,int(cfg.get('token_days',7))))*86400
+            expires=min(canonical['expires_at'], self.a['_invitation_deadline'](time.time(),cfg))
             with self.db() as c:
                 row=c.execute('SELECT * FROM guest_sessions WHERE room=? AND client_hash=? AND revoked=0',(room,digest)).fetchone()
                 if row:
@@ -343,7 +345,8 @@ class Studio:
         self.check_guest_client(t, request.headers.get("x-guest-client", ""))
         if guest and guest != "g_" + t["id"]:
             raise HTTPException(403, "Track identity does not belong to invitation")
-        if admission:
+        # Personal credentials already enforce both configured and invitation deadlines.
+        if admission and t.get('session_kind') != 'guest':
             with self.db() as c:
                 c.execute("INSERT OR IGNORE INTO admissions VALUES(?,?)", (t["id"], time.time()))
                 first = c.execute("SELECT first_seen FROM admissions WHERE owner=?", (t["id"],)).fetchone()[0]
@@ -453,7 +456,7 @@ class Studio:
             r = self.a["ROOMS"].get(room)
             if r is None:
                 return
-            value = {k: r[k] for k in ("command", "settings", "rec_state", "rec_session", "rec_started_at") if k in r}
+            value = {k: r[k] for k in ("command", "settings", "rec_state", "rec_session", "rec_started_at", "previous_session") if k in r}
             encoded = json.dumps(value)
             if self._room_state_saved.get(room) == encoded:
                 return
@@ -492,7 +495,27 @@ class Studio:
         except (ValueError, UnicodeError):
             raise HTTPException(400, "JSON object required")
 
+    @contextmanager
+    def transfer(self, room, session):
+        key = (room, session)
+        with self.lock:
+            self.transfers[key] = self.transfers.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.transfers[key] -= 1
+                if not self.transfers[key]:
+                    del self.transfers[key]
+
+    def busy(self, room, session):
+        return (room, session) in self.transfers or self.a['_session_in_use'](room, session)
+
     async def meta(self, room, guest, session, request: Request):
+        with self.transfer(room, session):
+            return await self._meta(room,guest,session,request)
+
+    async def _meta(self, room, guest, session, request: Request):
         token = self.guest(request, room, guest)
         take = self.require_session(room, session)
         data = await self.payload(request)
@@ -553,6 +576,10 @@ class Studio:
         return {"ok": True, "meta": meta}
 
     async def upload(self, room, guest, session, chunk, request: Request, ext: str = "pcm", logical: str = "main"):
+        with self.transfer(room, session):
+            return await self._upload(room,guest,session,chunk,request,ext,logical)
+
+    async def _upload(self, room, guest, session, chunk, request: Request, ext: str = "pcm", logical: str = "main"):
         token = self.guest(request, room, guest)
         if not re.fullmatch(r"\d{6}", chunk) or ext not in ("pcm", "webm", "mp4", "ogg") or logical not in ("main","audio","video","media"):
             raise HTTPException(400, "Invalid chunk index or container")
@@ -623,6 +650,10 @@ class Studio:
             raise HTTPException(422,"Media conversion failed; original chunks preserved")
 
     async def finish(self, room, guest, session, request: Request):
+        with self.transfer(room, session):
+            return await self._finish(room,guest,session,request)
+
+    async def _finish(self, room, guest, session, request: Request):
         token=self.guest(request,room,guest)
         data=await self.payload(request)
         with self.lock:
@@ -666,8 +697,125 @@ class Studio:
     def markers(self,room,session):
         rows=self.a["_marker_list"](room,session)
         with self.db() as c:
-            extra={r["id"]:dict(r) for r in c.execute("SELECT * FROM marker_extra")}
+            extra={}
+            for start in range(0, len(rows), 500):
+                ids = [r["id"] for r in rows[start:start+500]]
+                sql = "SELECT * FROM marker_extra WHERE id IN (" + ",".join("?" for _ in ids) + ")"
+                extra.update((r["id"],dict(r)) for r in c.execute(sql, ids))
         return [dict(r,**{k:v for k,v in extra.get(r["id"],{}).items() if k!="id"}) for r in rows]
+
+    def editor_catalog(self, room: str, request: Request):
+        self.role(request)
+        self.ident(room)
+        with self.db() as c:
+            takes = {r["session"]: r for r in c.execute(
+                "SELECT session,title,deleted FROM takes WHERE room=?", (room,))}
+        entries = []
+        for item in self.a["_recording_catalog"](room):
+            take = takes.get(item["session"])
+            if take and take["deleted"]:
+                continue
+            entries.append(dict(item, title=take["title"] if take else ""))
+        return {"ok": True, "recordings": entries}
+
+    def editor_duration(self, room, session):
+        self.take(room, session)  # checks identifiers and durable tombstones
+        state = self.a["ROOMS"].get(room, {})
+        if state.get("rec_session") == session and (state.get("rec_state") == "recording"
+                or (state.get("command", {}).get("stop_at") or 0) > time.time()*1000):
+            raise HTTPException(409, "ux.editor_pending")
+        # Read headers only. MP3 padding is not part of the source timeline.
+        duration = 0
+        for _, path in self.a["_session_wavs"](room, session):
+            try:
+                with wave.open(str(path), "rb") as track:
+                    duration = max(duration, round(1000*track.getnframes()/track.getframerate()))
+            except (wave.Error, EOFError, OSError, ZeroDivisionError):
+                continue
+        if duration <= 0:
+            raise HTTPException(409, "ux.editor_pending")
+        return duration
+
+    def editor_data(self, room: str, session: str, request: Request):
+        self.role(request)
+        duration = self.editor_duration(room, session)
+        return dict(ok=True, duration_ms=duration, markers=self.markers(room, session),
+                    categories=self.config["marker_categories"])
+
+    def edit_timeline(self, room, session, method, p, role):
+        with self.lock:
+            duration = self.editor_duration(room, session)
+            offset = p.get("offset_ms")
+            note = p.get("note", "")
+            if method != "DELETE" and (type(offset) is not int or not 0 <= offset <= duration
+                                       or not isinstance(note, str) or len(note) > 200):
+                raise HTTPException(422, "ux.editor_range")
+            if method == "POST":
+                kind = p.get("kind")
+                if not isinstance(kind, str) or kind not in self.a["MARKER_KINDS"]:
+                    raise HTTPException(422, "ux.editor_kind_error")
+                mid = self.a["_marker_create"](room, session, kind, offset, note)["id"]
+            else:
+                mid = p.get("id")
+                if not isinstance(mid, str) or self.marker_locked(mid):
+                    raise HTTPException(423, "ux.editor_locked")
+                with self.a["_DB_LOCK"], self.a["_db_conn"]() as c:
+                    # Optimistic concurrency: a stale tab must not undo someone else's edit.
+                    where = " WHERE id=? AND room=? AND session=? AND offset_ms=? AND note=?"
+                    args = (mid, room, session, p.get("previous_ms"), p.get("previous_note"))
+                    if type(args[3]) is not int or not isinstance(args[4], str):
+                        raise HTTPException(422, "ux.editor_conflict")
+                    if method == "DELETE":
+                        result = c.execute("DELETE FROM markers" + where, args)
+                    else:
+                        result = c.execute("UPDATE markers SET offset_ms=?,note=?" + where, (offset, note) + args)
+                    if not result.rowcount:
+                        raise HTTPException(409, "ux.editor_conflict")
+                    c.commit()
+                if method == "DELETE":
+                    with self.db() as c:
+                        c.execute("DELETE FROM marker_extra WHERE id=?", (mid,))
+            self.audit(role, "timeline." + method.lower(), mid)
+            return dict(ok=True, id=mid, markers=self.markers(room, session))
+
+    def apply_timeline_markers_to_wavs(self, room: str, session: str):
+        """Apply the latest committed session markers to all finalized guest WAVs."""
+        list_wavs = self.a.get("_session_wavs")
+        add_markers = self.a.get("_wav_add_markers")
+        if not callable(list_wavs) or not callable(add_markers):
+            return dict(found=0, updated=0, failed=1)
+        # Serialize read-current-markers + file writes. If concurrent edits land,
+        # the later waiter re-reads the database and leaves every WAV at latest state.
+        with self.marker_wav_apply_lock:
+            markers = self.markers(room, session)
+            wavs = list_wavs(room, session)
+            updated = failed = 0
+            for guest, wav_path in wavs:
+                try:
+                    if add_markers(wav_path, markers):
+                        updated += 1
+                    else:
+                        failed += 1
+                except Exception as exc:
+                    failed += 1
+                    self.audit("server", "timeline.wav_marker_apply_failed",
+                               f"{room}/{session}/{guest}", {"error": type(exc).__name__})
+            return dict(found=len(wavs), updated=updated, failed=failed)
+
+    async def editor_write(self, room: str, session: str, request: Request):
+        role = self.role(request)
+        payload = await self.payload(request)
+        result = await asyncio.to_thread(self.edit_timeline, room, session, request.method, payload, role)
+        try:
+            wavs = await asyncio.to_thread(self.apply_timeline_markers_to_wavs, room, session)
+            result["wav_status"] = ("partial" if wavs["failed"] else
+                                    "updated" if wavs["found"] else "pending")
+        except Exception as exc:
+            self.audit("server", "timeline.wav_marker_apply_failed",
+                       f"{room}/{session}", {"error": type(exc).__name__})
+            result["wav_status"] = "error"
+        await self.a["_broadcast_host_status"](room)
+        return result
 
     def marker_locked(self,id_):
         with self.db() as c:
@@ -817,7 +965,7 @@ class Studio:
         self.ident(room,session)
         with self.lock:
             self.take(room,session,create=True)
-            if self.a["_session_in_use"](room,session):
+            if self.busy(room,session):
                 raise HTTPException(409,"Cannot delete an active or uploading session")
             # Durable tombstone is the atomic visibility/authorization boundary.
             # A crash during physical cleanup is completed by maintenance on restart.
@@ -827,11 +975,18 @@ class Studio:
             self.audit(actor,"session.delete",f"{room}/{session}")
 
     def purge_take(self,room,session):
+        self.ident(room,session)
         root=self.uploads/room
+        if root.is_symlink() or (self.root/'mixdowns'/room/session).resolve() != (self.root/'mixdowns'/room/session).absolute():
+            raise OSError('Unsafe recording directory')
         for g in list(root.iterdir()) if root.exists() else []:
             d=g/session
+            if g.is_symlink() or d.is_symlink():
+                raise OSError('Unsafe track directory')
             if g.is_dir() and d.exists():shutil.rmtree(d)
-        self.a["_mixdown_path"](room,session).unlink(missing_ok=True)
+        mix = self.a["_mixdown_path"](room,session)
+        for file in (mix, mix.with_suffix('.ffmetadata'), mix.with_name('chapters.tmp.mp3')):
+            file.unlink(missing_ok=True)
         with self.a["_db_conn"]() as c:
             ids=[r[0] for r in c.execute("SELECT id FROM markers WHERE room=? AND session=?",(room,session))]
             for table in ("markers","recording_sessions","guest_logs","clip_events"):
@@ -849,7 +1004,7 @@ class Studio:
         if action=="delete":
             await asyncio.to_thread(self.delete_take,room,session,role)
         elif action in ("rebuild","mixdown"):
-            if self.a["_session_in_use"](room,session):raise HTTPException(409,"Session active")
+            if self.busy(room,session):raise HTTPException(409,"Session active or uploading")
             async with self.jobs:
                 if action=="rebuild":
                     with self.db() as c: guests=[r[0] for r in c.execute("SELECT guest FROM tracks WHERE room=? AND session=?",(room,session))]
@@ -871,7 +1026,7 @@ class Studio:
 
     def settings_get(self,request: Request):
         self.role(request,True)
-        return {"ok":True,"config":self.config}
+        return {"ok":True,"config":dict(self.config, retention_days=self.a['_cfg_get']('recording_days'))}
 
     async def settings_set(self,request: Request):
         role=self.role(request,True);p=await self.payload(request)
@@ -881,6 +1036,8 @@ class Studio:
         cfg=json.loads(json.dumps(self.config))
         if any(k not in DEFAULTS for k in p):raise HTTPException(422,"Unknown setting")
         cfg.update(p)
+        if 'retention_days' not in p:
+            cfg['retention_days'] = self.a['_cfg_get']('recording_days')
         bounds=dict(retention_days=(0,3650),diagnostic_days=(1,365),max_guests=(1,100),max_duration_s=(60,86400),
                     max_chunk_bytes=(65536,268435456),max_track_bytes=(1048576,1099511627776),min_free_bytes=(0,1099511627776),
                     requests_per_minute=(30,10000),token_requests_per_minute=(30,10000),admission_minutes=(5,43200))
@@ -922,6 +1079,10 @@ class Studio:
             if set(p)-upload_keys and any(r.get("rec_state") == "recording" for r in self.a["ROOMS"].values()):
                 raise HTTPException(409, "ux.recording_busy")
             c.execute("INSERT OR REPLACE INTO settings VALUES(1,?)",(json.dumps(cfg),))
+            if 'retention_days' in p:
+                admin = self.a['_cfg_load']()
+                admin['recording_days'] = cfg['retention_days']
+                self.a['_cfg_save'](admin)
             self.config=cfg
             self.a["MARKER_KINDS"]=set(x["id"] for x in cats)
         self.audit(role,"settings.update",detail={"fields":list(p)})
@@ -961,6 +1122,7 @@ class Studio:
             if t:pro=json.loads(t["profile"])
         with self.lock:
             policy={k:self.config[k] for k in ("privacy_policy","retention_days","storage_region","backup_policy","collect_device_metadata","upload_kbps","pause_uploads_during_recording","max_duration_s")}
+            policy['retention_days'] = self.a['_cfg_get']('recording_days')
             policy.update(self.upload_policy())
             policy.update(self.consent_policy(room))
         return dict(ok=True,guest="g_"+token["id"],profile=pro,policy=policy)
@@ -983,7 +1145,7 @@ class Studio:
         if r["kind"]=="delete":
             if p.get("confirm_delete_sessions") is not True:raise HTTPException(409,"Deletion includes shared mixes and full sessions; explicit approval required")
             sessions=sorted({(t["room"],t["session"]) for t in tracks})
-            if any(self.a["_session_in_use"](*s) for s in sessions):raise HTTPException(409,"A recording is active")
+            if any(self.busy(*s) for s in sessions):raise HTTPException(409,"A recording or upload is active")
             for room,s in sessions:await asyncio.to_thread(self.delete_take,room,s,role)
             self.revoke_guest_owner(r["owner"])
         else:
@@ -1036,18 +1198,57 @@ class Studio:
 
     def cleanup(self):
         with self.lock:
+            now = time.time()
+            recording_days = self.a['_cfg_get']('recording_days')
+            if type(recording_days) is not int or not 0 <= recording_days <= 3650:
+                recording_days = 0  # Invalid policy must never trigger destructive cleanup.
+            chunk_hours = self.a['_cfg_get']('chunk_hours')
+            if type(chunk_hours) is not int or not 1 <= chunk_hours <= 8760:
+                chunk_hours = 72
+            log_days = self.a['_cfg_get']('log_days')
+            if type(log_days) is not int or not 0 <= log_days <= 3650:
+                log_days = 0  # 0 means retention cleanup is disabled.
             with self.db() as c:
                 deleted=[tuple(r) for r in c.execute("SELECT room,session FROM takes WHERE deleted=1")]
-                stale=[tuple(r) for r in c.execute("SELECT room,session FROM takes WHERE deleted=0 AND created<?",(time.time()-self.config["retention_days"]*86400,))] if self.config["retention_days"] else []
-                cutoff=time.time()-self.config["diagnostic_days"]*86400
+                stale=[tuple(r) for r in c.execute(
+                    "SELECT room,session FROM takes WHERE deleted=0 AND created<?",
+                    (now-recording_days*86400,))] if recording_days else []
+                cutoff=now-self.config["diagnostic_days"]*86400
                 c.execute("UPDATE tracks SET telemetry='{}' WHERE updated<?",(cutoff,))
                 c.execute("DELETE FROM audit WHERE ts<?",(cutoff,))
                 c.execute("DELETE FROM privacy_requests WHERE state='completed' AND created<?",(cutoff,))
-            for room,s in deleted:self.purge_take(room,s)
+                # Only stale, unfinalized chunks are purged; finalized source recordings remain intact.
+                chunk_cutoff = now - chunk_hours * 3600
+                chunks = [dict(r) for r in c.execute(
+                    "SELECT ch.room,ch.session,ch.guest,ch.logical,ch.idx,ch.ext,t.finalized "
+                    "FROM chunks ch LEFT JOIN tracks t "
+                    "ON t.room=ch.room AND t.session=ch.session AND t.guest=ch.guest "
+                    "WHERE COALESCE(t.finalized,0)=0")]
+            # Guest console logs are stored in tokens.db, not studio.sqlite3.
+            if log_days:
+                with self.a["_DB_LOCK"], self.a["_db_conn"]() as c:
+                    c.execute("DELETE FROM guest_logs WHERE received_at<?",(now-log_days*86400,))
+                    c.commit()
+            for room,s in deleted:
+                self.purge_take(room,s)
             for room,s in stale:
-                if not self.a["_session_in_use"](room,s):self.delete_take(room,s,"retention")
+                if not self.busy(room,s):
+                    self.delete_take(room,s,"retention")
+            for row in chunks:
+                room,session=row['room'],row['session']
+                if self.busy(room,session):
+                    continue
+                try:
+                    path=self.chunk_path(room,row['guest'],session,row['logical'],row['idx'],row['ext'])
+                    if path.is_symlink():
+                        continue
+                    stat=path.stat(follow_symlinks=False)
+                    if stat.st_mtime < chunk_cutoff and path.is_file():
+                        path.unlink(missing_ok=True)
+                except (OSError, HTTPException, ValueError):
+                    continue
             for p in (self.root/"exports").glob("*.zip") if (self.root/"exports").exists() else []:
-                if p.stat().st_mtime<time.time()-86400:p.unlink(missing_ok=True)
+                if p.stat().st_mtime<now-86400:p.unlink(missing_ok=True)
 
 
 class SecurityMiddleware:
@@ -1088,11 +1289,9 @@ class SecurityMiddleware:
                 guests=s.a["ROOMS"].get(parts[-2],{}).get("guests",{})
                 active=sum(time.time()-g.get("last_seen",0)<120 for g in guests.values())
                 if parts[-1] not in guests and active>=s.config["max_guests"]:return await deny(429,"Room full")
-        # Deny legacy writes to immutable approved markers and destructive bypasses.
+        # Restrict private media and reject deleted sessions.
         request=Request(scope) if not ws else None
         if not ws:
-            match=re.fullmatch(r"/host/marker/([0-9a-f]{8})(?:/(?:note|shift))?",path)
-            if match and scope["method"]!="GET" and s.marker_locked(match[1]):return await deny(423,"Marker locked")
             if path.startswith(("/uploads/","/download/")):
                 try:s.role(request,True)
                 except HTTPException as e:return await deny(e.status_code,e.detail)
@@ -1203,7 +1402,10 @@ def install(api):
     app.add_api_route("/finish/{room}/{guest}/{session}",s.finish,methods=["POST"])
     app.add_api_route("/admin/session-export/{room}/{session}",s.export_session,methods=["GET"])
     prefix="/api/studio"
-    routes=[("/file/{room}/{guest}/{session}/{filename}",s.recording_file,["GET"]),("/join/{room}",s.join_guest,["POST"]),("/consent/{room}",s.consent,["POST"]),("/bootstrap/{room}",s.bootstrap,["GET"]),("/manifest/{room}/{guest}/{session}",s.manifest,["GET"]),
+    routes=[("/editor/{room}",s.editor_catalog,["GET"]),
+            ("/editor/{room}/{session}",s.editor_data,["GET"]),
+            ("/editor/{room}/{session}",s.editor_write,["POST","PATCH","DELETE"]),
+            ("/file/{room}/{guest}/{session}/{filename}",s.recording_file,["GET"]),("/join/{room}",s.join_guest,["POST"]),("/consent/{room}",s.consent,["POST"]),("/bootstrap/{room}",s.bootstrap,["GET"]),("/manifest/{room}/{guest}/{session}",s.manifest,["GET"]),
             ("/telemetry/{room}/{guest}/{session}",s.telemetry,["POST"]),("/sessions",s.overview,["GET"]),
             ("/session/{room}/{session}",s.session_edit,["PATCH"]),("/session/{room}/{session}/{action}",s.action,["POST"]),
             ("/markers/{room}/{session}/export",s.export_markers,["GET"]),("/marker/{id_}",s.marker_edit,["PATCH"]),

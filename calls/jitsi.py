@@ -67,6 +67,9 @@ class NoUsageRedirect(urllib.request.HTTPRedirectHandler):
         return None  # Never forward a usage credential to a redirected endpoint.
 
 
+MAX_CLEANUP_ATTEMPTS = 4
+
+
 class JitsiService:
     def __init__(self,api,studio):
         self.a,self.s=api,studio
@@ -114,6 +117,13 @@ class JitsiService:
             columns={r[1] for r in c.execute('PRAGMA table_info(jitsi_calls)')}
             for column,definition in [('jaas_app_id',"TEXT NOT NULL DEFAULT ''"),('grant_expires','REAL NOT NULL DEFAULT 0'),('empty_since','REAL'),('host_absent_since','REAL'),('had_guest','INTEGER NOT NULL DEFAULT 0'),('auto_close_reason',"TEXT NOT NULL DEFAULT ''"),('detached','INTEGER NOT NULL DEFAULT 0'),('close_started','REAL NOT NULL DEFAULT 0'),('close_attempts','INTEGER NOT NULL DEFAULT 0'),('close_last_attempt','REAL NOT NULL DEFAULT 0'),('close_next_retry','REAL NOT NULL DEFAULT 0'),('close_error',"TEXT NOT NULL DEFAULT ''"),('close_http_status','INTEGER NOT NULL DEFAULT 0'),('close_accepted_at','REAL NOT NULL DEFAULT 0'),('provider_destroyed_at','REAL NOT NULL DEFAULT 0'),('close_outcome',"TEXT NOT NULL DEFAULT ''")]:
                 if column not in columns:c.execute('ALTER TABLE jitsi_calls ADD COLUMN '+column+' '+definition)
+            # Upgrade interrupted closes without waiting for another provider request.
+            c.execute("UPDATE jitsi_calls SET detached=1 WHERE state='closing'")
+            c.execute("""UPDATE jitsi_calls SET state='closed',close_next_retry=0,
+                       close_outcome=CASE WHEN close_http_status IN (401,403) THEN 'permission_denied'
+                                          ELSE 'retry_limit' END
+                       WHERE state='closing' AND (close_http_status IN (401,403) OR close_attempts>=?)""",
+                      (MAX_CLEANUP_ATTEMPTS,))
             c.execute('DROP INDEX IF EXISTS jitsi_one_call')
             c.execute("CREATE UNIQUE INDEX jitsi_one_call ON jitsi_calls(room) WHERE state!='closed' AND detached=0")
             row=c.execute('SELECT value FROM jitsi_settings WHERE id=1').fetchone()
@@ -195,7 +205,12 @@ class JitsiService:
     def settings_get(self,request:Request):
         self.s.role(request,True)
         with self.s.db() as c:count=c.execute("SELECT COUNT(*) FROM jitsi_calls WHERE state!='closed' AND detached=0").fetchone()[0]
-        return dict(ok=True,settings=self.settings,configured=self.configured(),self_hosted_ready=self.self_ready(),
+        with self.s.db() as c:
+            cleanup = [dict(r) for r in c.execute("""SELECT room,provider,created,close_attempts,
+                close_error,close_http_status,close_outcome,close_next_retry,state,provider_destroyed_at,
+                grant_expires FROM jitsi_calls WHERE detached=1 AND (state='closing' OR close_error!='')
+                ORDER BY created DESC LIMIT 30""")]
+        return dict(ok=True,cleanup=cleanup,settings=self.settings,configured=self.configured(),self_hosted_ready=self.self_ready(),
                     jaas_ready=self.jaas_ready(),jaas_credentials_ready=self.jaas_env_ready,webhook_ready=self.webhooks.ready,
                     self_hosted_domain=self.domain,active_sessions=count,
                     mirotalk_ready=self.mirotalk.ready(self.settings['mirotalk_url']),mirotalk_api_enabled=bool(self.mirotalk.api_key))
@@ -282,12 +297,17 @@ class JitsiService:
         with self.s.db() as c:r=c.execute("SELECT * FROM jitsi_calls WHERE room=? AND state!='closed' AND detached=0",(room,)).fetchone()
         return dict(r) if r else None
     def state(self,room,request:Request):
-        self.auth(request,room)
+        role,_=self.auth(request,room)
         call=self.latest(room)
+        inactive=False
+        if not call and role!='guest':
+            with self.s.db() as c:
+                previous=c.execute("SELECT auto_close_reason FROM jitsi_calls WHERE room=? ORDER BY created DESC,rowid DESC LIMIT 1",(room,)).fetchone()
+                inactive=bool(previous and previous[0])
         with self.s.db() as c:
-            count=c.execute("SELECT COUNT(*) FROM jitsi_participants WHERE call_id=? AND (state='joined' OR (?='mirotalk' AND state='joining')) AND updated>?",(call['id'] if call and call['state']=='active' else '',call['provider'] if call else '',time.time()-30)).fetchone()[0]
+            count=c.execute("SELECT COUNT(*) FROM jitsi_participants WHERE call_id=? AND state IN ('joining','joined') AND updated>?",(call['id'] if call and call['state']=='active' else '',time.time()-30)).fetchone()[0]
         return dict(ok=True,configured=self.configured(),deployment=self.settings['mode'],origin=self.embed_origin(),
-                    call=call,participants=count,profile=self.s.profile(room),upload_policy=self.s.upload_policy(),auto_close=self.auto_close_snapshot(call),closure=self.closure_snapshot(call))
+                    inactive=inactive,call=call,participants=count,profile=self.s.profile(room),upload_policy=self.s.upload_policy(),auto_close=self.auto_close_snapshot(call))
     async def set_mode(self,room,request:Request):
         role,_=self.auth(request,room,True,True);p=await self.s.payload(request)
         mode=p.get('mode')
@@ -298,11 +318,10 @@ class JitsiService:
             call=self.latest(room)
             if p.get('expected_id')!=(call['id'] if call else None) or p.get('expected_revision')!=(call['revision'] if call else 0):
                 raise HTTPException(409,'ux.call_changed')
-            if call and call['state']=='closing' and mode!='off':raise HTTPException(409,'ux.call_closing')
             if mode!='off' and not self.configured():raise HTTPException(503,'ux.jitsi_unavailable')
             with self.s.db() as c:
                 if mode=='off' and call:
-                    c.execute("UPDATE jitsi_calls SET state='closing',revision=revision+CASE WHEN state='active' THEN 1 ELSE 0 END WHERE id=?",(call['id'],))
+                    self.detach(c,call['id'],time.time())
                 elif call:
                     c.execute('UPDATE jitsi_calls SET mode=?,revision=revision+1 WHERE id=?',(mode,call['id']))
                 elif mode!='off':
@@ -310,7 +329,6 @@ class JitsiService:
                     name='op-'+hmac.new(self.a['SESSION_SECRET'].encode(),(room+'\0'+sid).encode(),hashlib.sha256).hexdigest()[:40]
                     c.execute('INSERT INTO jitsi_calls(id,room,conference,provider,mode,state,revision,created,deadline,remote_verified,jaas_app_id) VALUES(?,?,?,?,?,?,?,?,?,0,?)',
                         (sid,room,name,self.settings['mode'],mode,'active',1,now,now+self.s.config['max_duration_s'],self.settings['jaas_app_id'] if self.settings['mode']=='jaas' else ''))
-        if mode=='off' and call:await self.close_call(call,force=True)
         self.s.audit(role,'jitsi.mode',room,{'mode':mode})
         return self.state(room,request)
     async def grant(self,room,request:Request):
@@ -333,6 +351,7 @@ class JitsiService:
                 count=c.execute("SELECT COUNT(*) FROM jitsi_participants WHERE call_id=? AND identity!=? AND state IN ('joining','joined') AND updated>?",(call['id'],identity,time.time()-30)).fetchone()[0]
                 if count>=self.s.config['max_guests']:raise HTTPException(429,'ux.call_full')
                 c.execute('INSERT OR REPLACE INTO jitsi_participants VALUES(?,?,?,?,?)',(call['id'],identity,name,'joining',time.time()))
+                c.execute('UPDATE jitsi_calls SET had_guest=1,empty_since=NULL,host_absent_since=NULL WHERE id=?',(call['id'],))
             grant=dict(ok=True,call=call,origin=self.embed_origin(),domain=urlsplit(self.embed_origin()).netloc,
                 sdk_url=self.sdk_url(),room_name=call['conference'],name=name,identity=identity)
             if call['provider']=='self_hosted':
@@ -378,7 +397,7 @@ class JitsiService:
         if role!='guest':raise HTTPException(403)
         p=await self.s.payload(request);state=p.get('state')
         if not isinstance(state,str) or state not in ('joining','joined','left','failed'):raise HTTPException(422)
-        with self.s.db() as c:
+        with self.s.lock,self.s.db() as c:
             # A stale guest report can never change the call itself.
             row=c.execute('SELECT 1 FROM jitsi_calls WHERE id=? AND room=?',(call_id,room)).fetchone()
             if not row:raise HTTPException(404)
@@ -409,15 +428,11 @@ class JitsiService:
         with urllib.request.urlopen(req,timeout=10) as r:
             if r.status!=200 or json.loads(r.read(65536)).get('closed') is not True:raise RuntimeError('Unconfirmed room closure')
         return True
-    def closure_snapshot(self, call):
-        if not call or call['state']!='closing':return None
-        now=time.time()
-        until=(call['grant_expires']+5) if call['provider']=='jaas' and call['grant_expires'] else 0
-        return dict(stage='retry' if call['close_error'] else 'draining' if until>now else 'requesting',
-                    wait_until=until,remaining_seconds=max(0,int(until-now+0.999)),
-                    next_retry=call['close_next_retry'],retry_in_seconds=max(0,int(call['close_next_retry']-now+0.999)),error=call['close_error'],http_status=call['close_http_status'],
-                    attempts=call['close_attempts'],in_flight=call['id'] in self.closing_jobs,
-                    command_accepted=bool(call['close_accepted_at']))
+    @staticmethod
+    def detach(c, call_id, now):
+        # Release the unique per-room slot in the same transaction as local end.
+        c.execute("""UPDATE jitsi_calls SET state='closing',detached=1,revision=revision+1,
+                     close_started=? WHERE id=? AND state='active'""", (now,call_id))
 
     def close_confirmed(self, call, now):
         # A destroy event predating grant expiry is not sufficient: an old JWT
@@ -430,7 +445,7 @@ class JitsiService:
             c.execute("UPDATE jitsi_calls SET state='closed',close_outcome=?,close_error='',close_http_status=0,close_next_retry=0,remote_verified=MAX(remote_verified,?) WHERE id=? AND state='closing'",
                       (outcome,int(verified),call_id))
 
-    async def close_call(self,call,force=False):
+    async def close_call(self,call):
         call_id=call['id']
         with self.s.lock:
             if call_id in self.closing_jobs:return
@@ -441,19 +456,22 @@ class JitsiService:
                 row=c.execute("SELECT * FROM jitsi_calls WHERE id=? AND state!='closed'",(call_id,)).fetchone()
                 if not row:return
                 call=dict(row)
-                c.execute("UPDATE jitsi_calls SET state='closing',close_started=CASE WHEN close_started=0 THEN ? ELSE close_started END,revision=revision+CASE WHEN state='active' THEN 1 ELSE 0 END WHERE id=?",(now,call_id))
+                c.execute("UPDATE jitsi_calls SET detached=1,state='closing',close_started=CASE WHEN close_started=0 THEN ? ELSE close_started END,revision=revision+CASE WHEN state='active' THEN 1 ELSE 0 END WHERE id=?",(now,call_id))
                 used=c.execute('SELECT 1 FROM jitsi_participants WHERE call_id=? LIMIT 1',(call_id,)).fetchone()
             # Enabling the Host toggle does NOT create a conference at JaaS.
             # No grants ever issued and no participant records -> nothing remote
             # was authorized by this application. Do not wait for a nonexistent room.
-            if call['provider']=='jaas' and not call['grant_expires'] and not used and not call['provider_destroyed_at']:
+            if not used and not call['provider_destroyed_at']:
                 self.finish_close(call_id,'never_started');return
             if self.close_confirmed(call,now):
                 self.finish_close(call_id,'webhook_confirmed',True);return
             until=call['grant_expires']+5 if call['provider']=='jaas' and call['grant_expires'] else 0
-            if force:
-                if call['close_last_attempt'] and now-call['close_last_attempt']<2:return
-            elif now<call['close_next_retry']:return
+            if now < call['close_next_retry']:return
+            if call['close_attempts'] >= MAX_CLEANUP_ATTEMPTS:
+                with self.s.db() as c:
+                    c.execute("""UPDATE jitsi_calls SET state='closed',close_outcome='retry_limit',
+                                 close_error='ux.call_close_failed',close_next_retry=0 WHERE id=?""",(call_id,))
+                return
             # A successful initial command only needs a final post-expiry attempt.
             if call['close_accepted_at'] and now<until and not call['close_error']:return
             with self.s.db() as c:
@@ -476,10 +494,18 @@ class JitsiService:
             if self.close_confirmed(current,finished):
                 self.finish_close(call_id,'webhook_confirmed',True);return
             if failure:
-                delay=min(60,4*(2**min(max(current['close_attempts']-1,0),4)))
+                permanent = status in (401,403) or failure=='ux.call_close_config' or (
+                    400 <= status < 500 and status not in (408,425,429))
+                terminal = permanent or current['close_attempts'] >= MAX_CLEANUP_ATTEMPTS
+                outcome = ('permission_denied' if status in (401,403) else 'provider_error'
+                           if permanent else 'retry_limit' if terminal else '')
+                retry = 0 if terminal else finished + 4 * 2**(current['close_attempts']-1)
                 with self.s.db() as c:
-                    c.execute("UPDATE jitsi_calls SET close_error=?,close_http_status=?,close_next_retry=? WHERE id=? AND state='closing'",(failure,status,finished+delay,call_id))
-                self.s.audit('server','jitsi.close_retry',call['room'],{'call_id':call_id,'error':failure,'http_status':status,'attempt':current['close_attempts']})
+                    c.execute("""UPDATE jitsi_calls SET close_error=?,close_http_status=?,close_next_retry=?,
+                                 state=?,close_outcome=? WHERE id=? AND state='closing'""",
+                              (failure,status,retry,'closed' if terminal else 'closing',outcome,call_id))
+                self.s.audit('server','jitsi.close_failed' if terminal else 'jitsi.close_retry',call['room'],
+                             {'call_id':call_id,'error':failure,'http_status':status,'attempt':current['close_attempts']})
                 return
             with self.s.db() as c:
                 c.execute("UPDATE jitsi_calls SET close_accepted_at=?,close_error='',close_http_status=0,close_next_retry=? WHERE id=? AND state='closing'",(finished,max(finished,until),call_id))
@@ -516,20 +542,27 @@ class JitsiService:
                     row=c.execute("SELECT * FROM jitsi_calls WHERE id=? AND state='active' AND detached=0",(call['id'],)).fetchone()
                     if not row:continue
                     call=dict(row)
-                    had=call['had_guest'] or guests
+                    participants = c.execute("""SELECT COUNT(*),MAX(CASE WHEN state IN ('joined','joining')
+                        AND updated>? THEN 1 ELSE 0 END) FROM jitsi_participants WHERE call_id=?""",
+                        (now-30,call['id'])).fetchone()
+                    # A recent call-level join/grant heartbeat is authoritative;
+                    # recorder-room presence alone must not keep an empty call alive.
+                    if participants[0]:guests=bool(participants[1])
+                    had=call['had_guest'] or guests or participants[0]>0
                     empty=None if recording or guests or not had else (call['empty_since'] if call['empty_since'] is not None else now)
-                    absent=None if recording or hosts else (call['host_absent_since'] if call['host_absent_since'] is not None else now)
+                    absent=None if recording or guests or hosts else (call['host_absent_since'] if call['host_absent_since'] is not None else now)
                     before=(call['empty_since'],call['host_absent_since'],call['had_guest'],call['auto_close_reason'])
                     call.update(empty_since=empty,host_absent_since=absent,had_guest=int(had))
                     automatic=self.auto_close_snapshot(call)
-                    due=automatic and now>=automatic['deadline'] and not recording
-                    after=(empty,absent,int(had),automatic['reason'] if due else '')
+                    reason = 'deadline' if now >= call['deadline'] else (
+                        automatic['reason'] if automatic and now>=automatic['deadline'] and not recording and not guests else '')
+                    due=bool(reason)
+                    after=(empty,absent,int(had),reason)
                     if before != after:
                         c.execute('UPDATE jitsi_calls SET empty_since=?,host_absent_since=?,had_guest=?,auto_close_reason=? WHERE id=?',
                                   (*after,call['id']))
-                    if due:c.execute("UPDATE jitsi_calls SET state='closing',revision=revision+CASE WHEN state='active' THEN 1 ELSE 0 END WHERE id=?",(call['id'],))
-                if due:self.s.audit('server','jitsi.auto_close',room,{'reason':automatic['reason']})
-            if due:await self.close_call(call)
+                    if due:self.detach(c,call['id'],now)
+                if due:self.s.audit('server','jitsi.auto_close',room,{'reason':reason})
 
     def prune_expired_history(self):
         cutoff=time.time()-self.s.config['diagnostic_days']*86400
@@ -538,24 +571,32 @@ class JitsiService:
             c.execute("DELETE FROM jitsi_calls WHERE state='closed' AND deadline<?",(cutoff,))
 
     async def worker(self):
-        next_prune=0.0  # Run at startup, then once an hour after a successful pass.
-        while True:
-            try:
-                await self.lifecycle_tick()
-                with self.s.db() as c:
-                    rows=[dict(r) for r in c.execute("SELECT * FROM jitsi_calls WHERE state='closing' OR (state='active' AND deadline<?)",(time.time(),))]
-                # A slow retired conference must not starve all other closes.
-                slots=asyncio.Semaphore(4)
-                async def close_one(call):
-                    async with slots:
-                        try:await self.close_call(call)
-                        except Exception:self.s.audit('server','jitsi.close_worker_error',call['room'])
-                await asyncio.gather(*(close_one(call) for call in rows))
-                if time.monotonic() >= next_prune:
-                    self.prune_expired_history()
-                    next_prune=time.monotonic()+3600
-            except Exception:self.s.audit('server','jitsi.worker_error')
-            await asyncio.sleep(4)
+        next_prune=0.0
+        jobs={}
+        async def clean(row):
+            try:await self.close_call(row)
+            except Exception:self.s.audit('server','jitsi.close_worker_error',row['room'])
+            finally:jobs.pop(row['id'],None)
+        try:
+            while True:
+                try:
+                    await self.lifecycle_tick()
+                    # Provider latency must never stall presence checks for other rooms.
+                    with self.s.db() as c:
+                        rows=c.execute("""SELECT id,room FROM jitsi_calls WHERE state='closing'
+                            AND close_next_retry<=? ORDER BY close_next_retry,created LIMIT 8""",(time.time(),)).fetchall()
+                    for row in rows:
+                        if len(jobs)>=4:break
+                        if row['id'] not in jobs:jobs[row['id']]=asyncio.create_task(clean(dict(row)))
+                    if time.monotonic() >= next_prune:
+                        self.prune_expired_history()
+                        next_prune=time.monotonic()+3600
+                except Exception:self.s.audit('server','jitsi.worker_error')
+                await asyncio.sleep(4)
+        finally:
+            pending=list(jobs.values())
+            for job in pending:job.cancel()
+            await asyncio.gather(*pending,return_exceptions=True)
     def bind(self):
         app=self.a['app'];self.s.jitsi_embed_origin=self.embed_origin;self.s.jitsi_sdk_url=self.sdk_url
         for path,handler,methods in [('/settings',self.settings_get,['GET']),('/settings',self.settings_set,['PUT']),
@@ -567,7 +608,8 @@ class JitsiService:
         @app.get('/calls/{name}')
         def asset(name:str):
             if name not in ('call.js','admin.js'):raise HTTPException(404)
-            return FileResponse(ROOT/name,media_type='application/javascript')
+            return FileResponse(ROOT/name,media_type='application/javascript',
+                                headers={'Cache-Control':'no-cache, must-revalidate'})
         async def start():
             self.task=asyncio.create_task(self.worker())
         async def stop():

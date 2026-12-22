@@ -184,7 +184,7 @@ AUTH = AuthStore(DATA_DIR / "auth.sqlite3", secret_key=SESSION_SECRET)
 # ---------------------------------------------------------------------------
 # Persistente Konfiguration (config.json)
 # ---------------------------------------------------------------------------
-_CFG_LOCK = threading.Lock()
+_CFG_LOCK = threading.RLock()
 _CFG_DEFAULTS = {
     "token_days":       7,      # Standard-Laufzeit fuer Gast-Token in Tagen
     "recording_days":   30,     # Aufnahmen aelter als N Tage automatisch loeschen (0=deaktiviert)
@@ -236,26 +236,25 @@ def _cfg_load() -> dict:
     WICHTIG: config.json soll *immer* existieren (auch wenn nie Branding gesetzt
     wurde), damit alle Clients Branding konsistent vom Server beziehen koennen.
     """
-    try:
-        if CONFIG_PATH.exists():
-            data = json.loads(CONFIG_PATH.read_text())
-            cfg  = dict(_CFG_DEFAULTS)
-            cfg.update({k: v for k, v in data.items() if k in _CFG_DEFAULTS})
-            return cfg
-    except Exception:
-        pass
+    with _CFG_LOCK:
+        if not CONFIG_PATH.exists():
+            _cfg_save(dict(_CFG_DEFAULTS))
+        data = json.loads(CONFIG_PATH.read_text(encoding='utf-8'))
+        if not isinstance(data, dict):
+            raise ValueError('Invalid config.json; refusing to reset retention settings')
+        return {key: data.get(key, value) for key, value in _CFG_DEFAULTS.items()}
 
-    # Erststart oder defekte Datei -> Defaults schreiben und zurueckgeben.
-    try:
-        cfg = dict(_CFG_DEFAULTS)
-        _cfg_save(cfg)
-        return cfg
-    except Exception:
-        return dict(_CFG_DEFAULTS)
 
 def _cfg_save(cfg: dict):
     with _CFG_LOCK:
-        CONFIG_PATH.write_text(json.dumps(cfg, indent=2))
+        tmp = CONFIG_PATH.with_suffix('.json.tmp')
+        tmp.write_text(json.dumps(cfg, indent=2), encoding='utf-8')
+        os.replace(tmp, CONFIG_PATH)
+
+
+def _invitation_deadline(now, cfg):
+    return now + max(1, min(365, int(cfg['token_days']))) * 86400
+
 
 def _cfg_get(key: str):
     return _cfg_load().get(key, _CFG_DEFAULTS.get(key))
@@ -372,7 +371,10 @@ def _init_db():
             candidate=conn.execute("SELECT id FROM guest_tokens WHERE room=? AND revoked=0 AND expires_at>? AND (parent_id IS NULL OR parent_id='') ORDER BY expires_at DESC,created_at DESC LIMIT 1",(room_name,time.time())).fetchone()
             if candidate:
                 conn.execute("INSERT INTO room_invitations VALUES(?,?)",(room_name,candidate[0]))
-                conn.execute("UPDATE guest_tokens SET expires_at=253402300799 WHERE id=?",(candidate[0],))
+        # Give formerly permanent links one full interval from upgrade, once.
+        # Never extend a finite deadline or reactivate a revoked link.
+        conn.execute("UPDATE guest_tokens SET expires_at=? WHERE revoked=0 AND expires_at>=253402300799",
+                     (_invitation_deadline(time.time(), _cfg_load()),))
         # Legacy room URLs become aliases of the one canonical invitation.
         # Revoking/deleting that invitation also disables every old alias.
         conn.execute("UPDATE guest_tokens SET parent_id=(SELECT token_id FROM room_invitations WHERE room=guest_tokens.room) WHERE (parent_id IS NULL OR parent_id='') AND room IN (SELECT room FROM room_invitations) AND id NOT IN (SELECT token_id FROM room_invitations)")
@@ -420,9 +422,16 @@ def _init_db():
                 session     TEXT NOT NULL DEFAULT '',
                 ts          REAL NOT NULL,        -- Client-Zeit (epoch, s)
                 level       TEXT NOT NULL DEFAULT 'info',  -- 'info' | 'ok' | 'err'
-                msg         TEXT NOT NULL DEFAULT ''
+                msg         TEXT NOT NULL DEFAULT '',
+                received_at REAL NOT NULL DEFAULT 0 -- Server-Zeit für sichere Aufbewahrung
             )
         """)
+        log_columns = {r[1] for r in conn.execute("PRAGMA table_info(guest_logs)")}
+        if "received_at" not in log_columns:
+            conn.execute("ALTER TABLE guest_logs ADD COLUMN received_at REAL NOT NULL DEFAULT 0")
+        # Backfill existing rows once; clamp future client clocks to now.
+        conn.execute("UPDATE guest_logs SET received_at=MIN(ts, ?) WHERE received_at=0", (time.time(),))
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_guest_logs_received_at ON guest_logs (received_at)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_guest_logs_room_ts ON guest_logs (room, ts)")
         # Clipping-Ereignisse: uebersteuerte Passagen eines Gastes. Immer an eine
@@ -520,14 +529,15 @@ def _guest_logs_store(room: str, guest: str, session: str, lines: list) -> None:
             float(ln.get("ts") or now),
             str(ln.get("level") or "info")[:10],
             str(ln.get("msg") or "")[:400],
+            now,
         ))
     if not rows:
         return
     try:
         with _DB_LOCK, _db_conn() as conn:
             conn.executemany(
-                "INSERT INTO guest_logs (room, guest, session, ts, level, msg) "
-                "VALUES (?, ?, ?, ?, ?, ?)", rows)
+                "INSERT INTO guest_logs (room, guest, session, ts, level, msg, received_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
             conn.commit()
     except Exception as e:
         print("[guest_logs] store failed:", e)
@@ -656,6 +666,12 @@ def _session_has_files(room: str, session: str) -> bool:
 def _session_in_use(room: str, session: str) -> bool:
     # Caller may already hold _LOCK; do not acquire it recursively.
     r = ROOMS.get(room, {})
+    # A second take may start while the preceding one is still uploading.
+    if any(g.get('session') == session and time.time() - g.get('last_seen', 0) < 120
+           and (g.get('state') in ('starting','recording','stopping','uploading','finalizing')
+                or (isinstance(g.get('queue'), (int, float)) and g['queue'] > 0))
+           for g in list(r.get('guests', {}).values())):
+        return True
     if r.get("rec_session") != session:
         return False
     cmd = r.get("command", {})
@@ -663,8 +679,7 @@ def _session_in_use(room: str, session: str) -> bool:
         return True
     if cmd.get("action") == "stop" and time.time() * 1000 < (cmd.get("stop_at") or 0) + 120000:
         return True
-    return any(g.get("session") == session and g.get("state") in ("recording", "uploading")
-               and time.time() - g.get("last_seen", 0) < 120 for g in r.get("guests", {}).values())
+    return False
 
 
 def _prune_session_metadata(room: str, session: str) -> bool:
@@ -700,11 +715,11 @@ def _marker_create(room: str, session: str, kind: str,
         conn.execute(
             "INSERT INTO markers (id, room, session, kind, created_at, offset_ms, note) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (marker_id, room, session[:40], kind, now, int(offset_ms), note[:200]),
+            (marker_id, room, session, kind, now, int(offset_ms), note[:200]),
         )
         conn.commit()
     return {"id": marker_id, "room": room, "session": session, "kind": kind,
-            "created_at": now, "offset_ms": int(offset_ms), "note": note}
+            "created_at": now, "offset_ms": int(offset_ms), "note": note[:200]}
 
 
 def _marker_list(room: str, session: str | None = None) -> list[dict]:
@@ -719,24 +734,33 @@ def _marker_list(room: str, session: str | None = None) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def _marker_sessions(room: str) -> list[str]:
-    """Alle Sessions eines Raums, fuer die Marker existieren (neueste zuerst)."""
-    with _DB_LOCK, _db_conn() as conn:
-        rows = conn.execute(
-            "SELECT DISTINCT session FROM markers WHERE room=? AND session<>'' "
-            "ORDER BY session DESC",
-            (room,),
-        ).fetchall()
-    return [str(r["session"]) for r in rows if r["session"]
-            and (_session_has_files(room, str(r["session"]))
-                 or _session_in_use(room, str(r["session"])))]
+def _visible_session(r, now_ms):
+    # A countdown cancelled before its start is not a new recording.
+    cmd = r.get("command", {})
+    if cmd.get("cancelled") or (cmd.get("action") == "start" and cmd.get("start_at") is not None and now_ms < cmd["start_at"]):
+        return r.get("previous_session", "")
+    return r.get("rec_session", "")
 
 
-def _marker_delete(marker_id: str) -> bool:
-    with _DB_LOCK, _db_conn() as conn:
-        cur = conn.execute("DELETE FROM markers WHERE id=?", (marker_id,))
-        conn.commit()
-    return cur.rowcount > 0
+def _live_marker(room, payload):
+    kind = payload.get("kind")
+    if not isinstance(kind, str) or kind not in MARKER_KINDS:
+        raise HTTPException(422, "ux.editor_kind_error")
+    # Serialize the session check and insert with START/STOP. Never use a
+    # client-supplied time or silently attach a stale click to the next take.
+    with _LOCK:
+        r = ROOMS.get(room, {})
+        cmd = r.get("command", {})
+        sid = r.get("rec_session")
+        now = int(time.time() * 1000)
+        live_capture = any(g.get("session") == sid and g.get("state") == "recording"
+                           and now/1000 - g.get("last_seen", 0) <= GUEST_STALE_AFTER
+                           for g in r.get("guests", {}).values())
+        if (not sid or payload.get("session") != sid or cmd.get("session") != sid
+                or r.get("rec_state") != "recording" or cmd.get("action") != "start"
+                or not cmd.get("start_at") or now < cmd["start_at"] or not live_capture):
+            raise HTTPException(409, "ux.marker_not_live")
+        return _marker_create(room, sid, kind, now - cmd["start_at"], str(payload.get("note") or ""))
 
 
 # Token-Operationen --------------------------------------------------------
@@ -774,7 +798,7 @@ def _token_resolve(token_val: str) -> dict | None:
             found = r
     if found is None:
         return None
-    if time.time() > found["expires_at"]:
+    if time.time() >= found["expires_at"]:
         return None  # abgelaufen
     return dict(found)
 
@@ -1276,7 +1300,7 @@ _HOST_LOCKS: dict[str, dict] = {}
 _HOST_LOCK_MUTEX = threading.Lock()
 
 # Steuerbefehle, die den Lock zwingend brauchen.
-LOCK_GUARDED_ACTIONS = ("trigger", "settings", "marker", "marker_delete", "set_mic")
+LOCK_GUARDED_ACTIONS = ("trigger", "settings", "marker", "set_mic")
 
 
 def _lock_public(lock: dict | None, now: float | None = None) -> dict | None:
@@ -1656,19 +1680,8 @@ def _build_status(room: str) -> dict:
         lobby_rows = _lobby_list(r, now_s)
         cmd      = dict(r["command"])
         settings = dict(r["settings"])
-        cur_session = r.get("rec_session", "")
-    markers = _marker_list(room, cur_session) if cur_session else []
-    # Fix (Review): Der Host brauchte bisher pro Status-Push zwei zusaetzliche
-    # HTTP-Requests, um die Marker der im Dropdown gewaehlten Session zu holen.
-    # Wir liefern die bekannten Sessions gleich mit, damit der Client nur noch
-    # bei einem echten Session-Wechsel nachladen muss.
-    try:
-        catalog = _recording_catalog(room)
-        sessions_known = [entry["session"] for entry in catalog]
-        if cur_session not in sessions_known:
-            cur_session, markers = "", []
-    except Exception:
-        sessions_known, catalog = [], []
+        cur_session = _visible_session(r, int(now_s * 1000))
+        markers = _marker_list(room, cur_session) if cur_session else []
     return {
         "ok": True, "room": room, "server_time": int(now_s * 1000),
         "command": cmd, "settings": settings, "guests": guests,
@@ -1679,8 +1692,7 @@ def _build_status(room: str) -> dict:
         "ready_count": sum(1 for g in guests
                            if (g.get("ready") or {}).get("tech_ready")),
         "markers": markers, "session": cur_session,
-        "marker_sessions": sessions_known,
-        "recording_sessions": catalog,
+        "marker_categories": STUDIO.config["marker_categories"],
         # Roadmap 5: Wer steuert diesen Raum gerade?
         "lock": _lock_public(_lock_get(room)),
         "guardrails": {
@@ -1718,7 +1730,7 @@ async def _app_lifespan(app):
             await _LIFESPAN_SHUTDOWN[_LIFESPAN_STARTUP.index(handler)]()
 
 
-app = FastAPI(lifespan=_app_lifespan)
+app = FastAPI(title="Open Podcast", version="1.0.4", lifespan=_app_lifespan)
 
 
 # ── Login / Logout ──────────────────────────────────────────────────────────
@@ -1738,8 +1750,12 @@ def _page_gate(admin_only=False):
                 raise
             target = request.url.path
             room = request.query_params.get('room', '')
-            if target in ('/host', '/host.html') and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', room):
-                target += '?' + urlencode({'room': room})
+            if target in ('/host', '/host.html', '/editor', '/editor.html') and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', room):
+                params = {'room': room}
+                session = request.query_params.get('session', '')
+                if target.startswith('/editor') and re.fullmatch(r'[A-Za-z0-9_-]{1,80}', session):
+                    params['session'] = session
+                target += '?' + urlencode(params)
             raise HTTPException(303, 'Login required', headers={
                 'Location': '/login?' + urlencode({'next': target}),
                 'Cache-Control': 'private, no-store',
@@ -2100,6 +2116,8 @@ def _room_presets_public(cfg: dict | None = None) -> list[dict]:
         if not isinstance(raw, dict) or not raw.get("id") or not raw.get("name"):
             continue
         p = dict(raw)
+        if not p.get('on_brand'):
+            p['on_brand'] = _brand_on(_hex_parse(p.get('brand_color') or cfg.get('brand_color') or '#30a46c'))
         p["logo"] = _preset_asset_url(str(p["id"]), p.get("logo_asset"))
         p["social_image"] = _social_image_url(p, str(p["id"]))
         result.append(p)
@@ -2224,7 +2242,7 @@ def _preview_values(cfg, preset=None):
     pid = preset.get('id', '')
     themed_image = _social_image_url(preset, pid) if pid else ''
     return {
-        'title': str(preset.get('social_title') or preset.get('name') or cfg.get('social_title') or cfg.get('brand_name') or 'Podcast Studio')[:120],
+        'title': str(preset.get('social_title') or cfg.get('social_title') or cfg.get('brand_name') or 'Podcast Studio')[:120],
         'description': str(preset.get('social_description') or cfg.get('social_description') or _CFG_DEFAULTS['social_description'])[:300],
         'site': str(preset.get('name') or cfg.get('brand_name') or 'Podcast Studio')[:60],
         'path': '/share/theme/' + pid if pid else '/share',
@@ -2276,7 +2294,8 @@ def _branding_public() -> dict:
         "logo":    _branding_asset_url("logo"),
         "theme": tok,
         "presets": [
-            {**v, "logo": _global_preset_asset_url(k, "logo", cfg)}
+            {**v, "logo": _global_preset_asset_url(k, "logo", cfg),
+             "on_brand": v.get("on_brand") or _brand_on(_hex_parse(v["brand"]))}
             for k, v in _global_presets(cfg).items()
         ],
         "room_presets": _room_presets_public(cfg),
@@ -3201,6 +3220,12 @@ def admin(_role=Depends(_page_gate(admin_only=True))):
     return _render_page("admin.html")
 
 
+@app.get("/editor")
+@app.get("/editor.html")
+def editor(_auth=Depends(_page_gate())):
+    return _render_page("editor.html")
+
+
 @app.get("/host.html")
 @app.get("/host")
 def host(request: Request, _auth=Depends(_page_gate())):
@@ -3279,22 +3304,23 @@ def token_resolve(token: str | None = None):
 # ── Host: Token-Verwaltung ───────────────────────────────────────────────────
 
 def _canonical_invitation(room: str, create: bool = True) -> dict | None:
-    """Exactly one reusable, non-expiring room invitation. Guests are never links."""
+    """Reuse the current invitation without extending its original deadline."""
     with _DB_LOCK, _db_conn() as c:
         row=c.execute("SELECT t.* FROM guest_tokens t JOIN room_invitations i ON i.token_id=t.id WHERE i.room=? AND t.revoked=0 AND t.expires_at>?",(room,time.time())).fetchone()
-        if row:return dict(row)
+        if row:return dict(row, existing=True)
         if not create:return None
         # Explicit host link creation after revocation/deletion rotates only this room link.
         now=time.time()
+        expires=_invitation_deadline(now, _cfg_load())
         while True:
             owner=secrets.token_hex(4);value=secrets.token_urlsafe(32)
             try:
-                c.execute("INSERT INTO guest_tokens(id,token,room,label,created_at,expires_at) VALUES(?,?,?,?,?,?)",(owner,value,room,room,now,253402300799))
+                c.execute("INSERT INTO guest_tokens(id,token,room,label,created_at,expires_at) VALUES(?,?,?,?,?,?)",(owner,value,room,room,now,expires))
                 break
             except sqlite3.IntegrityError:continue
         c.execute("INSERT OR REPLACE INTO room_invitations VALUES(?,?)",(room,owner))
         c.commit()
-        return dict(id=owner,token=value,room=room,label=room,created_at=now,expires_at=253402300799,revoked=0,parent_id=None)
+        return dict(id=owner,token=value,room=room,label=room,created_at=now,expires_at=expires,revoked=0,parent_id=None,existing=False)
 
 
 @app.post("/host/token/{room}")
@@ -3305,7 +3331,7 @@ async def host_token_create(room, _auth=Depends(require_auth)):
     _room_register(room)
     token=_canonical_invitation(room)
     return dict(ok=True,**{k:token[k] for k in ('id','token','room','label','expires_at')},
-                link='/recorder.html?token='+token['token'],existing=True,permanent=True)
+                link='/recorder.html?token='+token['token'],existing=token['existing'],permanent=False)
 
 
 @app.get("/host/tokens/{room}")
@@ -3319,7 +3345,8 @@ def host_token_list(room, active_only: int = 0, _auth=Depends(require_auth)):
     now  = time.time()
     toks = _token_list(room)
     for t in toks:
-        t["expired"] = t["expires_at"] < now
+        t["permanent"] = False
+        t["expired"] = t["expires_at"] <= now
         t["active"]  = not t["revoked"] and not t["expired"]
     if active_only:
         toks = [t for t in toks if t["active"]]
@@ -3370,7 +3397,7 @@ def admin_token_list(_role=Depends(require_admin)):
     for r in rows:
         tok = r["token"] or ""
         preview = (tok[:6] + "…" + tok[-4:]) if len(tok) > 12 else "…"
-        expired = r["expires_at"] < now
+        expired = r["expires_at"] <= now
         out.append({
             "id":            r["id"],
             "room":          r["room"],
@@ -3520,15 +3547,6 @@ def host_status(room, _auth=Depends(require_auth)):
     return JSONResponse(_build_status(room))
 
 
-@app.get("/host/marker_sessions/{room}")
-def host_marker_sessions(room: str, _auth=Depends(require_auth)):
-    """Liefert alle Sessions, für die es Marker in der DB gibt (absteigend)."""
-    check_ident(room)
-    catalog = _recording_catalog(room)
-    return {"ok": True, "room": room, "sessions": [s["session"] for s in catalog],
-            "recording_sessions": catalog}
-
-
 @app.post("/host/room/{room}/ensure")
 def host_room_ensure(room, _auth=Depends(require_auth)):
     """Registriert einen Raum, sobald der Host das Studio oeffnet -- damit er
@@ -3593,6 +3611,7 @@ def _apply_trigger(room: str, action: str, issued_at: int | None = None,
                     "detail": "Befehl bereits verarbeitet.", "command": dict(r["command"])}
 
         if action == "start":
+            r["previous_session"] = _visible_session(r, now_ms)
             sid = _new_session_id()
             r["command"] = {"action": "start",
                             "start_at": now_ms + int(START_LEAD_SECONDS * 1000),
@@ -3615,6 +3634,8 @@ def _apply_trigger(room: str, action: str, issued_at: int | None = None,
             # rec_session bleibt bestehen: Marker und Clip-Events der gerade
             # beendeten Aufnahme brauchen die Session-Bindung weiterhin.
         else:  # clear
+            if r["command"].get("cancelled"):
+                r["rec_session"] = r.get("previous_session", "")
             r["command"] = {"action": None, "start_at": None,
                             "session": None, "issued_at": now_ms}
             r["rec_state"] = "idle"
@@ -3710,112 +3731,22 @@ async def host_settings(room, request: Request, _auth=Depends(require_auth)):
 
 @app.post("/host/marker/{room}")
 async def host_marker_create(room, request: Request, _auth=Depends(require_auth)):
-    """Setzt einen Marker waehrend (oder nach) der Aufnahme.
-    Body: { kind: 'ad'|'cut_in'|'cut_out', note?: str }
-    Der Offset (ms seit Aufnahmestart) wird serverseitig berechnet.
-    """
     check_ident(room)
-    try:
-        payload = await request.json()
-    except Exception:
-        payload = {}
-    kind = str(payload.get("kind", ""))
-    if kind not in MARKER_KINDS:
-        raise HTTPException(400, "kind muss 'ad', 'cut_in' oder 'cut_out' sein")
-    note = str(payload.get("note", ""))
-    now_ms = int(time.time() * 1000)
-    with _LOCK:
-        r = _room(room)
-        started = r.get("rec_started_at") or now_ms
-        cur_session = r.get("rec_session", "")
-    # Marker sind STRIKT an eine session_id gebunden. Der Client darf die
-    # Session explizit mitschicken (z.B. Nachtrag zu einer beendeten Aufnahme);
-    # ohne Session wird nichts gespeichert, damit kein Marker allein im
-    # Raumzustand haengen bleibt.
-    session = str(payload.get("session") or cur_session or "")[:40]
-    if not session:
-        raise HTTPException(409, "Kein aktiver session_id -- Marker koennen nur "
-                                 "innerhalb einer Aufnahme-Session gesetzt werden.")
-    if payload.get("session") and session != cur_session:
-        if session not in _marker_sessions(room):
-            raise HTTPException(400, "Unbekannte session_id fuer diesen Raum.")
-    offset_ms = max(0, now_ms - int(started)) if session == cur_session else 0
-    try:
-        offset_ms = max(0, int(payload.get("offset_ms", offset_ms)))
-    except (TypeError, ValueError):
-        pass
-    m = _marker_create(room, session, kind, offset_ms, note)
+    payload = await STUDIO.payload(request)
+    if not _lock_holds(room, _lock_client_id(payload)):
+        raise HTTPException(423, "ux.host_readonly")
+    marker = _live_marker(room, payload)
     await _broadcast_host_status(room)
-    return {"ok": True, "marker": m}
-
-
-@app.post("/host/marker/{marker_id}/note")
-async def host_marker_set_note(marker_id: str, request: Request, _auth=Depends(require_auth)):
-    """Setzt/aktualisiert die Notiz eines Markers.
-    Body: { note: str }
-    """
-    if not re.match(r"^[0-9a-f]{8}$", marker_id):
-        raise HTTPException(400, "Ungueltige Marker-ID")
-    try:
-        payload = await request.json()
-    except Exception:
-        payload = {}
-    note = str(payload.get("note", ""))[:200]
-
-    room = None
-    with _DB_LOCK, _db_conn() as conn:
-        row = conn.execute("SELECT room FROM markers WHERE id=?", (marker_id,)).fetchone()
-        if not row:
-            raise HTTPException(404, "Marker nicht gefunden")
-        room = row["room"]
-        conn.execute("UPDATE markers SET note=? WHERE id=?", (note, marker_id))
-        conn.commit()
-
-    if room:
-        await _broadcast_host_status(room)
-    return {"ok": True, "id": marker_id, "note": note}
-
-
-@app.post("/host/marker/{marker_id}/shift")
-async def host_marker_shift(marker_id: str, request: Request, _auth=Depends(require_auth)):
-    """Verschiebt einen Marker zeitlich um delta_ms (kann negativ sein).
-    Body: { delta_ms: int }
-
-    Hinweis: Offset ist ms seit Aufnahmestart; clamp >= 0.
-    """
-    if not re.match(r"^[0-9a-f]{8}$", marker_id):
-        raise HTTPException(400, "Ungueltige Marker-ID")
-    try:
-        payload = await request.json()
-    except Exception:
-        payload = {}
-    try:
-        delta = int(payload.get("delta_ms") or 0)
-    except (TypeError, ValueError):
-        delta = 0
-    delta = max(-600000, min(600000, delta))  # +/- 10 Minuten Safety
-
-    room = None
-    with _DB_LOCK, _db_conn() as conn:
-        row = conn.execute("SELECT room, offset_ms FROM markers WHERE id=?", (marker_id,)).fetchone()
-        if not row:
-            raise HTTPException(404, "Marker nicht gefunden")
-        room = row["room"]
-        new_off = max(0, int(row["offset_ms"] or 0) + delta)
-        conn.execute("UPDATE markers SET offset_ms=? WHERE id=?", (new_off, marker_id))
-        conn.commit()
-
-    if room:
-        await _broadcast_host_status(room)
-    return {"ok": True, "id": marker_id, "delta_ms": delta, "offset_ms": new_off}
+    return {"ok": True, "marker": marker}
 
 
 @app.get("/host/markers/{room}")
-def host_marker_list(room, session: str | None = None, _auth=Depends(require_auth)):
-    """Marker eines Raums (optional auf eine Session gefiltert)."""
+def host_marker_list(room, _auth=Depends(require_auth)):
     check_ident(room)
-    markers = _marker_list(room, session)
-    return {"ok": True, "room": room, "markers": markers}
+    with _LOCK:
+        sid = _visible_session(ROOMS.get(room, {}), int(time.time() * 1000))
+        markers = _marker_list(room, sid) if sid else []
+    return {"ok": True, "room": room, "session": sid, "markers": markers}
 
 
 @app.post("/host/apply_markers/{room}")
@@ -3864,28 +3795,6 @@ async def host_apply_markers(room: str, request: Request, _role=Depends(require_
     return {"ok": True, "room": room, "session": session, "markers": len(markers), "wavs": updated}
 
 
-@app.delete("/host/marker/{marker_id}")
-async def host_marker_delete(marker_id: str, _auth=Depends(require_auth)):
-    if not re.match(r"^[0-9a-f]{8}$", marker_id):
-        raise HTTPException(400, "Ungueltige Marker-ID")
-    # Raum des Markers ermitteln, damit der Status-Push den richtigen Raum trifft.
-    room = None
-    try:
-        with _DB_LOCK, _db_conn() as conn:
-            row = conn.execute("SELECT room FROM markers WHERE id=?", (marker_id,)).fetchone()
-            if row:
-                room = row["room"]
-    except Exception:
-        pass
-    if not _marker_delete(marker_id):
-        raise HTTPException(404, "Marker nicht gefunden")
-    if room:
-        await _broadcast_host_status(room)
-    return {"ok": True, "deleted": marker_id}
-
-
-# ── Download (geschuetzt, korrekter Dateiname + MIME) ─────────────────────────
-
 @app.get("/download/{room}/{guest}/{session}")
 def download_recording(room, guest, session, _role=Depends(require_admin)):
     """Liefert die fertige WAV mit korrektem Content-Type und sprechendem
@@ -3916,22 +3825,25 @@ def admin_config_get(_auth=Depends(require_admin)):
 @app.post("/admin/config")
 async def admin_config_set(request: Request, _auth=Depends(require_admin)):
     """Globale Einstellungen schreiben.
-    Body: { token_days?: int, recording_days?: int }
+    Body: token/link lifetime, recording retention, raw chunk cleanup, guest-log retention, and other admin settings.
     """
     try:
         payload = await request.json()
     except Exception:
         payload = {}
+    if not isinstance(payload, dict):
+        raise HTTPException(422, 'ux.invalid_settings')
     cfg = _cfg_load()
     files_to_delete: list[Path] = []
-    if "token_days" in payload:
-        cfg["token_days"]     = max(1, min(365, int(payload["token_days"])))
-    if "recording_days" in payload:
-        cfg["recording_days"] = max(0, min(3650, int(payload["recording_days"])))
-    if "chunk_hours" in payload:
-        cfg["chunk_hours"]    = max(1, min(8760, int(payload["chunk_hours"])))
-    if "log_days" in payload:
-        cfg["log_days"]       = max(0, min(3650, int(payload["log_days"])))
+    for key, lo, hi in (('token_days',1,365), ('recording_days',0,3650),
+                        ('chunk_hours',1,8760), ('log_days',0,3650)):
+        if key in payload:
+            value = payload[key]
+            if isinstance(value, str) and re.fullmatch(r'[0-9]{1,4}', value):
+                value = int(value)
+            if type(value) is not int or not lo <= value <= hi:
+                raise HTTPException(422, 'ux.invalid_settings')
+            cfg[key] = value
     if "require_guest_online" in payload:
         cfg["require_guest_online"] = bool(payload["require_guest_online"])
     if "require_guest_ready" in payload:
@@ -4032,6 +3944,8 @@ async def admin_config_set(request: Request, _auth=Depends(require_admin)):
             elif re.match(r"^#[0-9a-fA-F]{6}$", val):
                 cfg[key] = val
     if "branding_presets" in payload and isinstance(payload["branding_presets"], list):
+        if len(payload['branding_presets']) > 50:
+            raise HTTPException(422, 'ux.invalid_settings')
         old_room_presets = [p for p in cfg.get("branding_presets") or []
                             if isinstance(p, dict)]
         presets = []
@@ -5370,31 +5284,14 @@ async def ws_host(websocket: WebSocket, room: str,
                 await _broadcast_guests(room)
                 await _broadcast_host_status(room)
             elif mtype == "marker":
-                kind = str(data.get("kind", ""))
-                if kind in MARKER_KINDS:
-                    note = str(data.get("note", ""))
-                    with _LOCK:
-                        r = _room(room)
-                        started = r.get("rec_started_at") or now_ms
-                        cur_session = r.get("rec_session", "")
-                    session = str(data.get("session") or cur_session or "")[:40]
-                    if not session:
-                        # Ohne session_id kein Marker -- der Raumzustand allein
-                        # ist keine gueltige Bindung.
-                        await _ws_send(websocket, {
-                            "type": "marker_result", "ok": False, "reason": "no_session",
-                            "detail": "Marker brauchen eine laufende Aufnahme-Session.",
-                            "server_time": now_ms})
-                    else:
-                        offset_ms = max(0, now_ms - int(started)) if session == cur_session else 0
-                        m = _marker_create(room, session, kind, offset_ms, note)
-                        await _ws_send(websocket, {"type": "marker_result", "ok": True,
-                                                   "marker": m, "server_time": now_ms})
-                        await _broadcast_host_status(room)
-            elif mtype == "marker_delete":
-                mid = str(data.get("id", ""))
-                if re.match(r"^[0-9a-f]{8}$", mid):
-                    _marker_delete(mid)
+                try:
+                    marker = _live_marker(room, data)
+                except HTTPException as exc:
+                    await _ws_send(websocket, {"type": "marker_result", "ok": False,
+                                               "detail": exc.detail, "server_time": now_ms})
+                else:
+                    await _ws_send(websocket, {"type": "marker_result", "ok": True,
+                                               "marker": marker, "server_time": now_ms})
                     await _broadcast_host_status(room)
             elif mtype == "set_mic":
                 # Sprint 2: Host waehlt Gast-Mikrofon. Wir legen ein GAST-GEZIELTES

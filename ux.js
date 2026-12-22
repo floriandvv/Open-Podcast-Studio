@@ -13,6 +13,16 @@ window.PodcastUX = {
     item.append(text,dismiss);area.append(item);while(area.children.length>3)area.children[0].remove();setTimeout(()=>item.remove(),12000);return item;
   },
   format(key,values={}) {return this.t(key).replace(/\{(\w+)\}/g,(all,k)=>Object.hasOwn(values,k)?String(values[k]):all);},
+  markerLabel(cat) {
+    const defaults={ad:'Werbung',cut_in:'Schnitt Anfang',cut_out:'Schnitt Ende'};
+    return Object.hasOwn(defaults,cat.id) && (!cat.label||cat.label===defaults[cat.id])
+      ? window.OpenPodcastI18n.t('host.'+cat.id) : (cat.label||cat.id);
+  },
+  markerTime(ms) {
+    ms=Math.max(0,Math.round(ms));
+    const two=n=>String(Math.floor(n)).padStart(2,'0');
+    return `${two(ms/3600000)}:${two(ms/60000%60)}:${two(ms/1000%60)}.${String(ms%1000).padStart(3,'0')}`;
+  },
   qualityMessages(report={}) {
     const keys={
       'No sealed client manifest; completeness cannot be proven':'quality_unsealed',

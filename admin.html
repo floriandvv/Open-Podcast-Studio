@@ -316,11 +316,14 @@
 
   .social-preview-settings { margin: 20px 0 16px; padding: 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel2); }
   .social-preview-settings h4 { margin: 0 0 5px; }
-  .social-fields { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 14px; margin: 14px 0; }
-  .social-fields .field-stack { display:grid; gap:6px; }
+  .social-fields { display:grid; min-width:0; align-content:start; gap:14px; }
+  .social-preview-settings .social-fields .field-stack { display:grid; align-content:start; min-width:0; gap:6px; color:var(--muted); font-size:13px; }
+  .social-preview-settings { container-type:inline-size; }
+  .social-preview-settings .social-card-preview [hidden] { display:none!important; }
+  .social-card-preview,.social-upload-controls,.social-share-link { min-width:0; overflow-wrap:anywhere; }
   .social-fields input, .social-fields textarea { width:100%; box-sizing:border-box; background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:9px 10px; font:inherit; }
   .social-fields textarea { resize:vertical; }
-  .social-preview-tools { display:grid; grid-template-columns:minmax(0,380px) minmax(220px,1fr); gap:18px; align-items:start; }
+  .social-preview-tools { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:24px; align-items:start; margin:16px 0; }
   .social-card-preview { overflow:hidden; border:1px solid var(--border); border-radius:10px; background:#fff; color:#1e242b; }
   .social-card-preview > img, .social-image-empty { display:block; width:100%; aspect-ratio:1200/630; object-fit:cover; background:#e9edf0; }
   .social-image-empty { display:grid; place-items:center; padding:12px; box-sizing:border-box; color:#59636e; text-align:center; }
@@ -330,7 +333,10 @@
   .social-card-copy small { color:#66717c; font-size:11px; text-transform:uppercase; }
   .social-upload-controls { display:grid; justify-items:start; gap:10px; }
   .social-share-link { margin:14px 0 0; font-size:13px; }
-  @media(max-width:720px){ .social-fields,.social-preview-tools{grid-template-columns:1fr;} .social-card-preview{max-width:380px;width:100%;} }
+  @container (max-width:620px){ .social-preview-tools{grid-template-columns:1fr;gap:14px} }
+  @media(max-width:720px){ .social-preview-tools{grid-template-columns:1fr;gap:14px} }
+  .social-upload-controls .btn { max-width:100%; white-space:normal; text-align:left; }
+  .social-fields small { justify-self:end; font-variant-numeric:tabular-nums; }
 
   @media (max-width: 720px) {
     .cfg-row { flex-direction: column; align-items: stretch; }
@@ -535,7 +541,7 @@
   /* Globales Preset: dieselbe Kartenlogik wie bei den Raum-Presets,
      aber als kompakte Auswahl statt als native Select-Box. */
   .global-preset-picker { width:100%; min-width:0; }
-  .global-preset-grid { margin-top:0; }
+  .global-preset-grid { margin-top:0; grid-template-columns:repeat(auto-fit,minmax(285px,1fr)); }
   .global-preset-card {
     position:relative;
     text-align:left;
@@ -567,17 +573,23 @@
   .preset-library:first-of-type{margin-top:14px}
   .preset-library-note{max-width:680px}
   .preset-library-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap}
-  .preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(285px,1fr));gap:12px;margin-top:14px}
+  .preset-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:14px}
+  .preset-grid.global-preset-grid{grid-template-columns:repeat(auto-fit,minmax(285px,1fr))}
   .preset-card{background:var(--panel2);border:1px solid var(--border);border-radius:12px;padding:14px;display:grid;gap:12px}
   .preset-card-head{display:flex;gap:10px;align-items:center}.preset-logo{width:44px;height:44px;border:1px solid var(--border);border-radius:9px;background:var(--bg);display:grid;place-items:center;overflow:hidden;flex:0 0 auto}.preset-logo img{width:100%;height:100%;object-fit:contain;padding:5px}.preset-logo span{font-weight:800;color:var(--brand)}
   .preset-card-name{font-weight:700}.preset-card-meta{font-size:12px;color:var(--muted);margin-top:2px}
   .preset-swatches{display:flex;gap:6px}.preset-swatch{width:24px;height:24px;border-radius:6px;border:1px solid var(--border-strong)}
   .preset-card-actions{display:flex;gap:8px;flex-wrap:wrap}
   .preset-editor{display:none;margin-top:14px;padding:16px;border:1px solid var(--border);border-radius:12px;background:var(--panel2)}
-  .preset-editor.open{display:block}.preset-editor-grid{display:grid;grid-template-columns:1.2fr .8fr repeat(4,70px);gap:12px;align-items:end}.preset-editor .field-stack{display:flex;flex-direction:column;gap:6px;color:var(--muted);font-size:12px}.preset-editor input[type="color"]{width:52px;height:42px;padding:3px;border:1px solid var(--border);border-radius:8px;background:var(--panel)}
+  .preset-editor.open{display:block}.preset-editor-grid{display:grid;grid-template-columns:1.2fr .8fr repeat(4,70px);gap:12px;align-items:end}.preset-editor .field-stack{display:flex;flex-direction:column;gap:6px;color:var(--muted);font-size:12px}
+  .preset-editor .field-stack>input:not([type="color"]),.preset-editor .field-stack>select{width:100%;min-width:0;box-sizing:border-box;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:9px 10px;font:inherit}
+  .preset-editor .field-stack>input:not([type="color"]):focus-visible,.preset-editor .field-stack>select:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-color:var(--brand)}
+  .preset-editor input[type="color"]{width:52px;height:42px;padding:3px;border:1px solid var(--border);border-radius:8px;background:var(--panel)}
+  .preset-contrast{margin:12px 0 0;color:var(--muted);font-size:12px}.preset-contrast.contrast-warn{color:var(--warn)}
   .preset-editor-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-top:14px}.preset-logo-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:14px;border-top:1px solid var(--border)}
-  @media(max-width:900px){.preset-editor-grid{grid-template-columns:1fr 1fr}.preset-grid{grid-template-columns:1fr}}
+  @media(max-width:900px){.preset-editor-grid{grid-template-columns:1fr 1fr}.preset-grid:not(.global-preset-grid){grid-template-columns:repeat(2,minmax(0,1fr))}}
   @media (max-width: 720px) { .brand-preview { min-width:0; width:100%; } #brandPreset{width:100%} .preset-editor-grid{grid-template-columns:1fr 1fr} }
+  @media(max-width:560px){.preset-grid:not(.global-preset-grid){grid-template-columns:1fr}}
 
   [hidden]{display:none!important}
 
@@ -687,6 +699,7 @@
   .auth-oidc-fields { border:0; padding:0; margin:0; min-width:0; }
   .auth-section > .sub { margin-bottom:16px; }
   .auth-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  #auth-login-options .auth-oidc-fields[hidden] + .auth-actions { margin-top:16px; }
   .auth-status { overflow-wrap:anywhere; flex:1 1 240px; }
   .auth-table-wrap { max-width:100%; overflow-x:auto; margin-top:12px; }
   .auth-table { border-collapse:collapse; width:100%; }
@@ -719,8 +732,8 @@
   #livePanel .meter i{height:100%;display:block;background:var(--brand)}
   #livePanel .peak-meter i{background:#638dcc}
   #livePanel .live-status{margin:.5rem 0;color:var(--muted);font-size:.875rem}
-  #presetSocialImg{max-width:14rem;max-height:7.35rem;object-fit:contain;display:block;margin:.5rem 0}
-  #presetSocialImg[hidden],#presetSocialLink[hidden]{display:none}
+
+  #presetSocialLink[hidden]{display:none}
   @media(max-width:640px){#livePanel table{min-width:40rem}#livePanel td,#livePanel th{padding:.4rem}}
 </style>
 <!-- Branding zuletzt: ueberschreibt die :root-Defaults oben. -->
@@ -808,8 +821,8 @@
         </div>
       <div class="cfg-row cfg-row-num">
         <div>
-          <label for="cfgTokenDays" data-i18n="ux.guest_session_lifetime">Gast-Anmeldungsdauer</label>
-          <div class="desc" data-i18n="ux.guest_session_lifetime_hint">Raumlinks bleiben gleich. Diese Dauer gilt nur für persönliche Gastanmeldungen.</div>
+          <label for="cfgTokenDays" data-i18n="ux.guest_session_lifetime">Gastlink-Laufzeit</label>
+          <div class="desc" data-i18n="ux.guest_session_lifetime_hint">Gilt für neu erstellte Raum-Einladungslinks. Bisher unbegrenzte Links erhalten nach dem Update einmalig diese Laufzeit; bereits befristete Links behalten ihr Ablaufdatum. Persönliche Gastzugänge enden spätestens mit dem Einladungslink.</div>
         </div>
         <div class="num-wrap">
           <input type="number" id="cfgTokenDays" min="1" max="365" value="7">
@@ -949,21 +962,21 @@
       <section class="social-preview-settings" aria-labelledby="socialPreviewHeading">
         <h4 id="socialPreviewHeading" data-i18n="admin.social_preview">Link preview</h4>
         <p class="desc" data-i18n="admin.social_preview_help">Customize the title, description and image shown when the public share link is posted to chat or social media.</p>
-        <div class="social-fields">
-          <label class="field-stack"><span data-i18n="admin.social_title">Preview title</span><input type="text" id="socialTitle" maxlength="120" autocomplete="off"></label>
-          <label class="field-stack"><span data-i18n="admin.social_description">Preview description</span><textarea id="socialDescription" maxlength="300" rows="3"></textarea><small><span id="socialDescriptionCount">0</span>/300</small></label>
-        </div>
         <div class="social-preview-tools">
-          <div class="social-card-preview" id="socialCardPreview" aria-label="Open Graph card preview">
+          <div class="social-fields">
+            <label class="field-stack"><span data-i18n="admin.social_title">Preview title</span><input type="text" id="socialTitle" maxlength="120" autocomplete="off"></label>
+            <label class="field-stack"><span data-i18n="admin.social_description">Preview description</span><textarea id="socialDescription" maxlength="300" rows="3"></textarea><small><span id="socialDescriptionCount">0</span>/300</small></label>
+            <div class="social-upload-controls">
+              <label class="btn file-btn" for="socialImageFile"><span data-i18n="admin.social_image_choose">Upload preview image</span><input type="file" id="socialImageFile" accept="image/jpeg,image/png"></label>
+              <button class="btn btn-ghost" id="socialImageClear" type="button" data-i18n="admin.social_image_remove">Remove image</button>
+              <span class="cfg-status" id="socialImageStatus" role="status" aria-live="polite"></span>
+              <p class="desc" data-i18n="admin.social_image_help">JPEG or PNG, up to 5 MB.</p>
+            </div>
+          </div>
+          <div class="social-card-preview" id="socialCardPreview">
             <img id="socialImagePreview" alt="" hidden>
             <div class="social-image-empty" id="socialImageEmpty" data-i18n="admin.social_image_empty">No preview image uploaded</div>
-            <div class="social-card-copy"><strong id="socialCardTitle">Podcast Studio</strong><span id="socialCardDescription"></span><small id="socialCardDomain"></small></div>
-          </div>
-          <div class="social-upload-controls">
-            <label class="btn file-btn" for="socialImageFile"><span data-i18n="admin.social_image_choose">Upload preview image</span><input type="file" id="socialImageFile" accept="image/jpeg,image/png"></label>
-            <button class="btn btn-ghost" id="socialImageClear" type="button" data-i18n="admin.social_image_remove">Remove image</button>
-            <span class="cfg-status" id="socialImageStatus" role="status" aria-live="polite"></span>
-            <p class="desc" data-i18n="admin.social_image_help">JPEG or PNG, up to 5 MB. Recommended 1200 × 630 px. The image is publicly accessible so link-preview services can fetch it.</p>
+            <div class="social-card-copy" translate="no"><strong id="socialCardTitle"></strong><span id="socialCardDescription"></span><small id="socialCardDomain"></small></div>
           </div>
         </div>
         <p class="social-share-link"><span data-i18n="admin.social_share_link">Safe public link to share:</span> <a id="socialShareLink" href="/share">/share</a></p>
@@ -1038,6 +1051,7 @@
             <label class="field-stack"><span>Text</span><input type="color" id="presetText" value="#e8eaed"></label>
             <label class="field-stack"><span>Buttontext</span><input type="color" id="presetOn" value="#ffffff"></label>
           </div>
+          <p class="preset-contrast" id="presetContrast" role="status" aria-live="polite"></p>
           <div class="preset-logo-tools">
             <div style="flex:1;min-width:220px"><label>Logo dieses Presets</label><div class="desc">Genau eine Variante, passend zum gewählten hellen oder dunklen Hintergrund.</div><div class="asset-state" id="presetLogoState"><span class="asset-none">Nichts hochgeladen</span></div></div>
             <label class="btn file-btn" for="presetLogoFile">Logo auswählen<input type="file" id="presetLogoFile" accept="image/png,image/jpeg,image/svg+xml,image/webp"></label>
@@ -1046,17 +1060,25 @@
           <section class="social-preview-settings" aria-labelledby="presetSocialHeading">
             <h4 id="presetSocialHeading" data-i18n="admin.theme_preview">Chat-Vorschau dieses Raum-Themes</h4>
             <p class="desc" data-i18n="admin.theme_preview_help">Leere Felder erben den globalen Standard. Bild und Text sind öffentlich. Speichere neue Themes vor dem Bild-Upload.</p>
-            <div class="social-fields">
-              <label class="field-stack"><span data-i18n="admin.social_title">Vorschautitel</span><input id="presetSocialTitle" maxlength="120"></label>
-              <label class="field-stack"><span data-i18n="admin.social_description">Beschreibung</span><textarea id="presetSocialDesc" rows="3" maxlength="300"></textarea></label>
+            <div class="social-preview-tools">
+          <div class="social-fields">
+            <label class="field-stack"><span data-i18n="admin.social_title">Preview title</span><input type="text" id="presetSocialTitle" maxlength="120" autocomplete="off"></label>
+            <label class="field-stack"><span data-i18n="admin.social_description">Preview description</span><textarea id="presetSocialDesc" maxlength="300" rows="3"></textarea><small><span id="presetSocialDescCount">0</span>/300</small></label>
+            <div class="social-upload-controls">
+              <label class="btn file-btn" for="presetSocialFile"><span data-i18n="admin.social_image_choose">Upload preview image</span><input type="file" id="presetSocialFile" accept="image/jpeg,image/png"></label>
+              <button class="btn btn-ghost" id="presetSocialClear" type="button" data-i18n="admin.theme_inherit_image">Remove image</button>
+              <span class="cfg-status" id="presetSocialStatus" role="status" aria-live="polite"></span>
+              <p class="desc" data-i18n="admin.social_image_help">JPEG or PNG, up to 5 MB.</p>
             </div>
-            <div class="preset-logo-tools"><label class="btn file-btn" for="presetSocialFile"><span data-i18n="admin.social_image_choose">Vorschaubild auswählen</span><input type="file" id="presetSocialFile" accept="image/jpeg,image/png"></label>
-              <button type="button" class="btn btn-ghost" id="presetSocialClear" data-i18n="admin.theme_inherit_image">Globales Bild verwenden</button>
-              <a id="presetSocialLink" target="_blank" rel="noopener noreferrer" data-i18n="admin.theme_preview_open">Gespeicherte Vorschau öffnen</a></div>
-            <p class="desc" data-i18n="admin.social_image_help">JPEG oder PNG bis 5 MB; empfohlen: 1200 × 630 Pixel.</p>
+          </div>
+          <div class="social-card-preview" id="presetCardPreview">
             <img id="presetSocialImg" alt="" hidden>
-            <span class="cfg-status" id="presetSocialStatus" role="status"></span>
-          </section>
+            <div class="social-image-empty" id="presetImageEmpty" data-i18n="admin.social_image_empty">No preview image uploaded</div>
+            <div class="social-card-copy" translate="no"><strong id="presetCardTitle"></strong><span id="presetCardDescription"></span><small id="presetCardDomain"></small></div>
+          </div>
+        </div>
+        <p class="social-share-link"><a id="presetSocialLink" target="_blank" rel="noopener noreferrer" data-i18n="admin.theme_preview_open">Open saved preview</a></p>
+      </section>
           <div class="preset-editor-actions"><button class="btn btn-primary" id="saveRoomPreset" type="button">Preset speichern</button><button class="btn btn-ghost" id="cancelRoomPreset" type="button">Abbrechen</button><button class="btn btn-danger" id="deleteRoomPreset" type="button">Preset löschen</button></div>
         </div>
       </section>
@@ -1420,29 +1442,37 @@
   const socialDefaultDescription = 'Join our online podcast studio for a remote recording session.';
   let socialImageAsset = null;
   let socialPreviewObjectUrl = null;
-  function updateSocialCard(imageUrl = null) {
-    const title = $('socialTitle')?.value.trim() || $('brandName')?.value.trim() || 'Podcast Studio';
-    const description = $('socialDescription')?.value.trim() || socialDefaultDescription;
-    if (!$('socialCardTitle')) return;
-    $('socialCardTitle').textContent = title;
-    $('socialCardDescription').textContent = description;
-    $('socialDescriptionCount').textContent = String(($('socialDescription').value || '').length);
-    $('socialCardDomain').textContent = location.host;
-    if (imageUrl === null) imageUrl = socialImageAsset?.url || '';
-    const img = $('socialImagePreview'), empty = $('socialImageEmpty');
-    if (imageUrl) { img.src = imageUrl; img.hidden = false; empty.hidden = true; }
-    else { img.removeAttribute('src'); img.hidden = true; empty.hidden = false; }
+  let presetImageUrl='', socialRevision=0;
+  function updateSocialCard(imageUrl = socialPreviewObjectUrl || socialImageAsset?.url || '') {
+    const title = $('socialTitle').value.trim() || $('brandName').value.trim() || 'Podcast Studio';
+    const description = $('socialDescription').value.trim() || socialDefaultDescription;
+    function render(prefix, src, image, empty, heading, copy, field) {
+      $(prefix+'Title').textContent=heading;
+      $(prefix+'Description').textContent=copy;
+      $(prefix+'Domain').textContent=location.host;
+      $(field+'Count').textContent=String($(field).value.length);
+      const img=$(image);
+      if(src && img.getAttribute('src')!==src)img.src=src;
+      if(!src)img.removeAttribute('src');
+      img.hidden=!src;$(empty).hidden=!!src;
+    }
+    render('socialCard',imageUrl,'socialImagePreview','socialImageEmpty',title,description,'socialDescription');
+    render('presetCard',presetImageUrl||imageUrl,'presetSocialImg','presetImageEmpty',
+      $('presetSocialTitle').value.trim()||title,$('presetSocialDesc').value.trim()||description,'presetSocialDesc');
     $('socialShareLink').href = location.origin + '/share';
     $('socialShareLink').textContent = location.origin + '/share';
   }
+  for(const id of ['presetSocialTitle','presetSocialDesc'])$(id).addEventListener('input',()=>updateSocialCard());
   $('socialTitle').addEventListener('input', () => updateSocialCard());
   $('socialDescription').addEventListener('input', () => updateSocialCard());
   $('brandName').addEventListener('input', () => updateSocialCard());
   async function loadSocialImage() {
+    const revision=socialRevision;
     try {
       const res = await fetch('/branding', {cache:'no-store'});
       if (!res.ok) return;
       const brand = await res.json();
+      if(revision!==socialRevision)return;
       socialImageAsset = brand.social_image ? {url:brand.social_image} : null;
       updateSocialCard();
     } catch {}
@@ -1455,6 +1485,7 @@
       event.target.value = ''; return;
     }
     if (socialPreviewObjectUrl) URL.revokeObjectURL(socialPreviewObjectUrl);
+    socialRevision++;event.target.disabled=$('socialImageClear').disabled=true;
     socialPreviewObjectUrl = URL.createObjectURL(file);
     updateSocialCard(socialPreviewObjectUrl);
     flash($('socialImageStatus'), window.OpenPodcastI18n.t('admin.social_uploading'));
@@ -1467,22 +1498,22 @@
       updateSocialCard();
       flash($('socialImageStatus'), window.OpenPodcastI18n.t('admin.social_uploaded'));
     } catch (err) {
-      socialImageAsset = null;
-      updateSocialCard();
+      // Keep the previously saved image if validation or the upload fails.
       flash($('socialImageStatus'), window.OpenPodcastI18n.t('admin.social_upload_failed').replace('{error}',err.message), false);
     } finally {
       if (socialPreviewObjectUrl) URL.revokeObjectURL(socialPreviewObjectUrl);
       socialPreviewObjectUrl = null; event.target.value = '';
+      event.target.disabled=$('socialImageClear').disabled=false;updateSocialCard();
     }
   });
   $('socialImageClear').addEventListener('click', async () => {
-    const button=$('socialImageClear'); button.disabled=true;
+    const button=$('socialImageClear');socialRevision++;button.disabled=$('socialImageFile').disabled=true;
     try {
       const res=await apiFetch(`${SERVER}/admin/branding/opengraph-image`,{method:'DELETE'});
       if (!res.ok) throw new Error('HTTP '+res.status);
       socialImageAsset=null; updateSocialCard(); flash($('socialImageStatus'),window.OpenPodcastI18n.t('admin.social_removed'));
     } catch(err) { flash($('socialImageStatus'),window.OpenPodcastI18n.t('admin.social_remove_failed').replace('{error}',err.message),false); }
-    finally {button.disabled=false;}
+    finally {button.disabled=$('socialImageFile').disabled=false;}
   });
   loadSocialImage();
 
@@ -1668,11 +1699,7 @@
           <div><div class="preset-card-name">${esc(p.label)}</div>
             <div class="preset-card-meta">${appearance} globales Theme${p.builtin ? ' · Standard' : ''}</div></div>
         </div>
-        <div class="preset-swatches" aria-label="Farben">
-          <span class="preset-swatch" style="background:${esc(p.bg)}"></span>
-          <span class="preset-swatch" style="background:${esc(p.text)}"></span>
-          <span class="preset-swatch" style="background:${esc(p.brand)}"></span>
-        </div>
+        <div class="preset-swatches" aria-label="Farben"><span class="preset-swatch" title="Akzent" style="background:${esc(p.brand)}"></span><span class="preset-swatch" title="Fläche" style="background:${esc(p.bg)}"></span><span class="preset-swatch" title="Text" style="background:${esc(p.text)}"></span><span class="preset-swatch" title="Buttontext" style="background:${esc(p.on_brand||'#ffffff')}"></span></div>
         <div class="preset-card-actions">
           <button class="btn ${selected ? 'btn-primary' : ''}" type="button" data-select-global="${esc(p.key)}">${selected ? 'Aktiv' : 'Auswählen'}</button>
           ${p.builtin
@@ -1809,7 +1836,7 @@
   function renderRoomPresets(){
     const box=$('roomPresetList');
     if(!roomPresets.length){box.innerHTML='<div class="empty" style="grid-column:1/-1;padding:24px">Noch keine Raum-Presets. Lege eine Marke an, die Hosts beim Erstellen auswählen können.</div>';return;}
-    box.innerHTML=roomPresets.map(p=>`<article class="preset-card"><div class="preset-card-head"><div class="preset-logo">${p.logo?`<img src="${esc(p.logo)}" alt="Logo ${esc(p.name)}">`:`<span>${esc(presetInitials(p.name))}</span>`}</div><div><div class="preset-card-name">${esc(p.name)}</div><div class="preset-card-meta">${p.appearance==='light'?'Helles':'Dunkles'} Gast-Theme</div></div></div><div class="preset-swatches" aria-label="Farben"><span class="preset-swatch" style="background:${esc(p.bg)}"></span><span class="preset-swatch" style="background:${esc(p.text)}"></span><span class="preset-swatch" style="background:${esc(p.brand_color)}"></span></div><div class="preset-card-actions"><button class="btn" type="button" data-edit-preset="${esc(p.id)}">Bearbeiten</button></div></article>`).join('');
+    box.innerHTML=roomPresets.map(p=>`<article class="preset-card"><div class="preset-card-head"><div class="preset-logo">${p.logo?`<img src="${esc(p.logo)}" alt="Logo ${esc(p.name)}">`:`<span>${esc(presetInitials(p.name))}</span>`}</div><div><div class="preset-card-name">${esc(p.name)}</div><div class="preset-card-meta">${p.appearance==='light'?'Helles':'Dunkles'} Gast-Theme</div></div></div><div class="preset-swatches" aria-label="Farben"><span class="preset-swatch" title="Akzent" style="background:${esc(p.brand_color)}"></span><span class="preset-swatch" title="Fläche" style="background:${esc(p.bg)}"></span><span class="preset-swatch" title="Text" style="background:${esc(p.text)}"></span><span class="preset-swatch" title="Buttontext" style="background:${esc(p.on_brand||'#ffffff')}"></span></div><div class="preset-card-actions"><button class="btn" type="button" data-edit-preset="${esc(p.id)}">Bearbeiten</button></div></article>`).join('');
   }
   const trLive = key => window.OpenPodcastI18n.t('admin.' + key);
   function presetSocialControls(p) {
@@ -1819,10 +1846,8 @@
     $('presetSocialLink').hidden = !p;
     if(p) $('presetSocialLink').href = '/share/theme/' + encodeURIComponent(p.id);
     else $('presetSocialLink').removeAttribute('href');
-    const thumb = $('presetSocialImg');
-    const src = image || socialImageAsset?.url;
-    thumb.hidden = !src;
-    if (src) thumb.src = src; else thumb.removeAttribute('src');
+    presetImageUrl=image;
+    updateSocialCard();
   }
   async function updatePresetImage(file) {
     const id = editingPresetId; if(!id) return;
@@ -1845,23 +1870,47 @@
   }
   $('presetSocialFile').addEventListener('change', e => {const file=e.target.files[0]; e.target.value=''; if(file) updatePresetImage(file);});
   $('presetSocialClear').addEventListener('click', () => updatePresetImage(null));
+  let roomContrastTimer = null;
+  let roomContrastRequest = 0;
+  function queueRoomContrast(){clearTimeout(roomContrastTimer);roomContrastTimer=setTimeout(refreshRoomContrast,120);}
+  async function refreshRoomContrast(){
+    const requestId=++roomContrastRequest,box=$('presetContrast');
+    if(!box)return;
+    box.textContent=trLive('room_contrast_calculating');
+    try{
+      const res=await apiFetch(`${SERVER}/admin/branding/theme/preview`,{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({brand_preset:$('brandPreset').value||'default',brand_color:$('presetColor').value,
+          brand_bg:$('presetBg').value,brand_text:$('presetText').value,brand_on_brand:$('presetOn').value})
+      });
+      if(!res.ok)throw new Error('HTTP '+res.status);
+      const theme=(await res.json()).theme;
+      if(requestId!==roomContrastRequest)return;
+      const warn=theme.contrast_text_bg<4.5||theme.contrast_on_brand<4.5||theme.brand_on_warning;
+      const parts=[`${trLive('room_contrast_text')}: ${theme.contrast_text_bg}:1`,`${trLive('room_contrast_button')}: ${theme.contrast_on_brand}:1`];
+      if(theme.brand_on_warning)parts.push(trLive('room_contrast_button_warning'));
+      box.textContent=parts.join(' · ');box.classList.toggle('contrast-warn',warn);
+    }catch(_){if(requestId===roomContrastRequest){box.textContent=trLive('room_contrast_unavailable');box.classList.remove('contrast-warn');}}
+  }
   function openPresetEditor(p){
     $('presetSocialTitle').value = p?.social_title || '';
     $('presetSocialDesc').value = p?.social_description || '';
     $('presetSocialStatus').textContent = '';
     presetSocialControls(p);
+    updateSocialCard();
     editingPresetId=p&&p.id||'';
     $('presetName').value=p&&p.name||'';$('presetAppearance').value=p&&p.appearance||'dark';$('presetColor').value=p&&p.brand_color||'#30a46c';$('presetBg').value=p&&p.bg||'#0f1115';$('presetText').value=p&&p.text||'#e8eaed';$('presetOn').value=p&&p.on_brand||'#ffffff';
     $('deleteRoomPreset').style.display=editingPresetId?'inline-flex':'none';$('presetLogoFile').disabled=!editingPresetId;$('presetLogoClear').disabled=!editingPresetId;
-    renderPresetLogo(p);$('roomPresetEditor').classList.add('open');$('presetName').focus();
+    renderPresetLogo(p);$('roomPresetEditor').classList.add('open');$('presetName').focus();refreshRoomContrast();
   }
   function closePresetEditor(){$('roomPresetEditor').classList.remove('open');editingPresetId='';}
   function renderPresetLogo(p){const box=$('presetLogoState');box.innerHTML=p&&p.logo?`<img src="${esc(p.logo)}" alt="Aktives Preset-Logo"><span><span class="asset-name">Logo aktiv</span></span>`:'<span class="asset-none">Nichts hochgeladen</span>';}
   async function persistPresets(message){const res=await apiFetch(`${SERVER}/admin/config`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({branding_presets:roomPresets})});if(!res.ok)throw new Error('HTTP '+res.status);const data=await res.json();roomPresets=(data.config&&data.config.branding_presets)||[];await loadPresets();renderRoomPresets();flash($('brandStatus'),message);}
   $('newRoomPreset').addEventListener('click',()=>openPresetEditor(null));$('cancelRoomPreset').addEventListener('click',closePresetEditor);
   $('roomPresetList').addEventListener('click',e=>{const b=e.target.closest('[data-edit-preset]');if(b)openPresetEditor(roomPresets.find(p=>p.id===b.dataset.editPreset));});
-  $('presetAppearance').addEventListener('change',e=>{if(e.target.value==='light'){$('presetBg').value='#f6f7f9';$('presetText').value='#15171b';}else{$('presetBg').value='#0f1115';$('presetText').value='#e8eaed';}});
-  $('saveRoomPreset').addEventListener('click',async()=>{const name=$('presetName').value.trim();if(!name){flash($('brandStatus'),'Bitte einen Anzeigenamen für das Preset eingeben.',false);return;}const wasNew=!editingPresetId;const id=editingPresetId||('preset-'+Date.now().toString(36));const previous=roomPresets.find(p=>p.id===id)||{};const next={...previous,id,name,social_title:$('presetSocialTitle').value.trim(),social_description:$('presetSocialDesc').value.trim(),appearance:$('presetAppearance').value,brand_color:$('presetColor').value,bg:$('presetBg').value,text:$('presetText').value,on_brand:$('presetOn').value};roomPresets=roomPresets.filter(p=>p.id!==id).concat(next);editingPresetId=id;try{await persistPresets('✔ Raum-Preset gespeichert.');if(wasNew){const saved=roomPresets.find(p=>p.id===id)||next;openPresetEditor(saved);flash($('brandStatus'),'✔ Preset angelegt. Du kannst jetzt das Logo hochladen.');}else closePresetEditor();}catch(err){flash($('brandStatus'),'Fehler: '+err.message,false);}});
+  $('presetAppearance').addEventListener('change',e=>{if(e.target.value==='light'){$('presetBg').value='#f6f7f9';$('presetText').value='#15171b';}else{$('presetBg').value='#0f1115';$('presetText').value='#e8eaed';}queueRoomContrast();});
+  ['presetColor','presetBg','presetText','presetOn'].forEach(id=>$(id).addEventListener('input',queueRoomContrast));
+  $('saveRoomPreset').addEventListener('click',async()=>{const name=$('presetName').value.trim();if(!name){flash($('brandStatus'),'Bitte einen Anzeigenamen für das Preset eingeben.',false);return;}const id=editingPresetId||('preset-'+Date.now().toString(36));const previous=roomPresets.find(p=>p.id===id)||{};const next={...previous,id,name,social_title:$('presetSocialTitle').value.trim(),social_description:$('presetSocialDesc').value.trim(),appearance:$('presetAppearance').value,brand_color:$('presetColor').value,bg:$('presetBg').value,text:$('presetText').value,on_brand:$('presetOn').value};roomPresets=roomPresets.filter(p=>p.id!==id).concat(next);editingPresetId=id;try{await persistPresets('✔ Raum-Preset gespeichert.');closePresetEditor();}catch(err){flash($('brandStatus'),'Fehler: '+err.message,false);}});
   $('deleteRoomPreset').addEventListener('click',async()=>{if(!editingPresetId||!confirm('Dieses Preset löschen? Bestehende Zuordnungen fallen auf das globale Branding zurück.'))return;roomPresets=roomPresets.filter(p=>p.id!==editingPresetId);try{await persistPresets('✔ Raum-Preset gelöscht.');closePresetEditor();}catch(err){flash($('brandStatus'),'Fehler: '+err.message,false);}});
   $('presetLogoFile').addEventListener('change',async e=>{const file=e.target.files&&e.target.files[0];if(!file||!editingPresetId)return;const body=new FormData();body.append('file',file);try{const res=await apiFetch(`${SERVER}/admin/branding/preset/${editingPresetId}/logo`,{method:'POST',body});if(!res.ok)throw new Error('HTTP '+res.status);await loadPresets();const p=roomPresets.find(x=>x.id===editingPresetId);renderPresetLogo(p);renderRoomPresets();flash($('brandStatus'),'✔ Preset-Logo gespeichert.');}catch(err){flash($('brandStatus'),'Logo-Upload fehlgeschlagen: '+err.message,false);}finally{e.target.value='';}});
   $('presetLogoClear').addEventListener('click',async()=>{if(!editingPresetId)return;try{await apiFetch(`${SERVER}/admin/branding/preset/${editingPresetId}/logo`,{method:'DELETE'});await loadPresets();renderPresetLogo(roomPresets.find(x=>x.id===editingPresetId));renderRoomPresets();flash($('brandStatus'),'✔ Preset-Logo entfernt.');}catch(err){flash($('brandStatus'),'Fehler: '+err.message,false);}});
@@ -2235,6 +2284,7 @@
             ${r.recording ? '<span class="pill rec" style="margin-left:8px">🔴 REC</span>' : (r.countdown ? '<span class="pill" style="margin-left:8px">⏱️ Startet…</span>' : (r.online ? '<span class="pill active" style="margin-left:8px">🟢 online</span>' : ''))}
             <div style="font-size:13px;color:var(--muted);margin-top:2px">${r.sessions} Session(s) · ${r.size_mb} MB</div>
           </div>
+          <a class="btn" href="/editor?room=${encodeURIComponent(r.room)}">${esc(PodcastUX.t('editor_open'))}</a>
           <a class="btn" href="${SERVER}/export/${encodeURIComponent(r.room)}">⬇ ZIP</a>
           <button class="btn" data-room-act="logs" data-room="${esc(r.room)}">Logs</button>
           <button class="btn" data-room-act="clips" data-room="${esc(r.room)}">Clipping</button>
@@ -2718,7 +2768,7 @@
             <div class="session-player">${hasMix && mixUrl
               ? `<audio controls preload="none" src="${esc(mixUrl)}"></audio>`
               : '<span class="sub">Noch kein MP3-Mixdown verfügbar.</span>'}</div>
-            <div class="session-actions">${tracks.some(x => x.has_wav)
+            <div class="session-actions"><a class="btn" href="/editor?room=${encodeURIComponent(room)}&amp;session=${encodeURIComponent(sessionId)}">${esc(PodcastUX.t('editor_open'))}</a>${tracks.some(x => x.has_wav)
               ? `<a class="btn btn-brand" href="${zipUrl}">${esc(PodcastUX.t('profile_session_archive'))}</a>` : ''}</div>
           </div>
           <div class="session-guests">
@@ -2893,7 +2943,7 @@
 })();
 </script>
 
-<script src="/calls/admin.js" defer></script>
+<script src="/calls/admin.js?v=admin-settings-2" defer></script>
 <script src="/assets/audio-profiles.js" defer></script>
 <script src="/auth/assets/auth-admin.js" defer></script>
 </body>
