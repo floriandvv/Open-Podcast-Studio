@@ -1,57 +1,71 @@
 # Open Podcast Studio
 
-Open Podcast Studio is a self-hosted web application for remote podcast recording. Each guest records a separate browser-based track; the host manages the session, guests, markers and optional live calls.
+A lightweight, self-hosted web application for remote podcast recording. Each guest records a separate browser-based track; the Host manages the room, guests, recording state, markers and optional live calls.
 
-> **Project status:** Functional development build. Before public deployment, configure HTTPS, secure credentials, persistent storage, backups, monitoring and retention.
+## What it does
 
-## Features
+- **Separate guest tracks:** Guests record in their browsers. Audio is uploaded in chunks and finalized into individual WAV tracks on the server.
+- **Session outputs:** Create MP3 session mixdowns for listening and optional video output, depending on the recording profile and available codecs.
+- **Host studio:** Manage the lobby, guest readiness, recording start/stop, microphone requests and markers such as `ad`, `cut_in` and `cut_out`.
+- **Media setup:** Configure reusable audio/video profiles and select guest microphones or cameras. Preview layout and rotation controls do not change the recorded camera format.
+- **Monitoring and recovery:** Review live levels, clipping events, upload state and finalization diagnostics. Chunked uploads and persisted chunks help recover from connection interruptions.
+- **Optional live calls:** Use public or self-hosted Jitsi, JaaS or MiroTalk SFU. Live-call media is separate from the Open Podcast recording pipeline.
+- **Administration:** Manage rooms, invitation tokens, roles, consent text, retention, upload policy, branding, localization and recording exports.
 
-### Recording and production
+## Documentation
 
-- **Separate guest tracks:** Each guest records in their browser; the server uploads chunks and finalizes individual WAV tracks.
-- **Session outputs:** Create session MP3 mixdowns and optional video files, depending on the selected recording profile.
-- **Host controls:** Manage the lobby, guest readiness, recording start/stop and session markers (`ad`, `cut_in`, `cut_out`).
-- **Media setup:** Select reusable audio/video profiles and guest microphones or cameras. Portrait and rotation controls affect the preview layout, not the recorded video format.
-- **Monitoring and recovery:** View live audio levels and clipping events; upload queues, persisted chunks, final-chunk handling and duration normalization help protect recordings from timing or connection issues.
+- [Wiki home](https://github.com/floriandvv/Open-Podcast-Studio/wiki)
+- [Installation and Quickstart](https://github.com/floriandvv/Open-Podcast-Studio/wiki/Installation-and-Quickstart)
+- [Admin Guide](https://github.com/floriandvv/Open-Podcast-Studio/wiki/Admin-Guide)
+- [Recording Workflow](https://github.com/floriandvv/Open-Podcast-Studio/wiki/Recording-Workflow)
+- [Live Calls: MiroTalk and Jitsi](https://github.com/floriandvv/Open-Podcast-Studio/wiki/Live-Calls:-MiroTalk-and-Jitsi)
+- [Deployment and Operations](https://github.com/floriandvv/Open-Podcast-Studio/wiki/Deployment-and-Operations)
 
-### Live calls
+## Requirements
 
-- **Provider choice:** Optional calls with MiroTalk SFU, public Jitsi, self-hosted Jitsi or Jitsi as a Service (JaaS).
-- **Host call modes:** Switch between off, audio and audio-plus-video. The Host does not join the guest call; calls remain separate from the recording pipeline.
+- Docker Engine (recommended); the repository includes a Dockerfile.
+- Python 3.10 or newer for a non-container installation
+- FFmpeg and `ffprobe` on `PATH`; an MP3 encoder such as `libmp3lame` is needed for mixdowns
+- A current browser with `MediaRecorder`, `getUserMedia` and WebSocket support
+- Microphone/camera permissions for the devices and recording modes in use
 
-### Admin and operations
+## Recommended deployment: Docker
 
-- **Instance setup:** Manage rooms, guest invitation tokens, roles, consent text, upload policy and retention.
-- **Recording profiles:** Configure audio settings (quality, sample rate, channels, bitrate, chunk size and maximum duration) and video settings (codec, resolution, frame rate and bitrate).
-- **Session catalog:** Review recordings grouped by session and guest, filter by lifecycle state, inspect diagnostics, and export permitted tracks or archives.
-- **Health and diagnostics:** Review storage and session indicators, guest console logs, clipping events and finalization state.
-- **Branding and language:** Configure themes, colors, logos, favicons, German/English interface text, and optional room-level guest branding and locale.
-- **Access and control:** Use role-separated Admin/Host/Guest access. One Host instance controls a room at a time; additional instances can be read-only until control is available.
+The preferred deployment is the Docker image built from the repository Dockerfile. It includes FFmpeg, runs as an unprivileged user (UID 10001), and uses `/data` for persistent application state.
 
-### Deployment and security
+Create a persistent host directory and make it writable by the image user. For production behind an HTTPS reverse proxy, use this minimal `.env`:
 
-- Self-hosted with persistent runtime storage, signed sessions and bcrypt password hashes.
-- Designed to run behind an HTTPS reverse proxy that supports WebSockets and large media uploads.
-- Provider credentials, private keys and runtime data must remain server-side and outside version control.
-- Functional development build: configure backups, monitoring, retention and access controls before public deployment.
+```dotenv
+DATA_DIR=/data
+STUDIO_PRODUCTION=1
+STUDIO_ALLOWED_ORIGINS=https://podcast.example.org
+```
 
-## Quick start
+Replace the example origin with the exact public origin guests and hosts will use. Do not include a path or trailing slash. When testing locally without HTTPS, omit `STUDIO_PRODUCTION` (it defaults to `0`).
 
-Requirements: Python 3.10+, FFmpeg with `ffprobe` and MP3 encoding support, and a modern browser with `MediaRecorder`, `getUserMedia` and WebSocket support.
+Prepare the bind-mount directory on the host. The image runs as UID `10001`, so the directory must be owned by that UID and writable/traversable by it:
 
-1. Create a persistent writable data directory and configure `.env` (start from `example.env`). At minimum, set `DATA_DIR`, `DEFAULT_ADMIN_PASSWORD` and `DEFAULT_HOST_PASSWORD` to secure values.
-2. Install dependencies and start the server:
+```bash
+mkdir -p ./data
+sudo chown 10001:10001 ./data
+sudo chmod 700 ./data
+```
 
-   ```bash
-   python -m venv .venv
-   source .venv/bin/activate  # Windows: .venv\Scripts\activate
-   python -m pip install -r requirements.txt
-   python server.py
-   ```
+For an existing data directory, ensure its files and subdirectories are accessible to UID `10001` as needed.
 
-3. Open `http://localhost:8000/`, sign in and finish the Admin setup before inviting guests.
 
-Keep `.env`, `DATA_DIR`, `session_secret`, `auth.json`, `config.json`, `tokens.db` and recordings private. Do not expose the development server directly to the public internet.
+
+On first startup, a random one-time Admin password is printed to the container log.
+
+
+Sign in as `admin`, save the password securely and change it through Admin. The Host account has no password until one is set in Admin. No `DEFAULT_ADMIN_PASSWORD` or `DEFAULT_HOST_PASSWORD` variable is used by this release.
+
+## Alternative: local Python
+
+For development, create and activate a Python virtual environment, install the dependencies listed in `requirements.txt`, then run `python server.py`. The default listener is port `8000`. Complete first-run setup from the server log and Admin panel.
+
+For remote guests, put either deployment behind HTTPS and configure the reverse proxy for WebSockets and large uploads. Do not expose the development server directly to the public internet.
+
 
 ## License
 
