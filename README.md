@@ -96,8 +96,6 @@ This is only an example: container IPs can change after a container or network i
 If the app returns `HTTPS/WSS required`, first confirm that `FORWARDED_ALLOW_IPS` is present inside the container and matches the proxy's actual source address. Also confirm Traefik sends `X-Forwarded-Proto: https`.
 
 
-Sign in as `admin`, save the password securely and change it through Admin. The Host account has no password until one is set in Admin. No `DEFAULT_ADMIN_PASSWORD` or `DEFAULT_HOST_PASSWORD` variable is used by this release.
-
 ## Alternative: local Python
 
 For development, create and activate a Python virtual environment, install the dependencies listed in `requirements.txt`, then run `python server.py`. The default listener is port `8000`. Complete first-run setup from the server log and Admin panel.
