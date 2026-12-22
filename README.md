@@ -31,7 +31,7 @@ A lightweight, self-hosted web application for remote podcast recording. Each gu
 
 ## Recommended deployment: Docker Compose
 
-Docker Compose with the public GitHub Container Registry image is the preferred deployment method. The included `docker-compose.yml` uses `ghcr.io/floriandvv/openpodcast:latest` and persists application state in `./data:/data`. The image runs as an unprivileged user (UID `10001`) and includes FFmpeg.
+Docker Compose with the public GitHub Container Registry image is the preferred deployment method. The image runs as an unprivileged user (UID `10001`) and includes FFmpeg.
 
 Keep `docker-compose.yml` and `.env` in the same directory. The Compose file is:
 
@@ -83,12 +83,12 @@ The `latest` tag is mutable and is refreshed by the pull command. For reproducib
 
 ### Traefik and forwarded HTTPS headers
 
-With `STUDIO_PRODUCTION=1`, the app must see the external request as HTTPS/WSS. When Traefik terminates TLS and forwards plain HTTP to the container, Uvicorn must trust Traefik's forwarded headers. The Compose file passes `.env` into the container with `env_file`.
+With `STUDIO_PRODUCTION=1`, the app must see the external request as HTTPS/WSS. When Traefik terminates TLS and forwards plain HTTP to the container, Uvicorn must trust Traefik's forwarded headers.
 
 Set `FORWARDED_ALLOW_IPS` to Traefik's **actual peer IP on the shared Docker network**, for example:
 
 ```dotenv
-FORWARDED_ALLOW_IPS=172.28.0.3
+FORWARDED_ALLOW_IPS=172.28.0.0/16
 ```
 
 This is only an example: container IPs can change after a container or network is recreated. Prefer a reserved Traefik IP, or trust the actual CIDR of an isolated network containing only trusted proxies, for example `172.28.0.0/16`. Do not write an interface address such as `172.28.0.3/16` as a network CIDR; the network would be `172.28.0.0/16`. Avoid `FORWARDED_ALLOW_IPS=*` in production. Uvicorn accepts trusted IPs or networks; only trust proxies that overwrite forwarded headers 【Uvicorn settings】(https://www.uvicorn.org/settings/).
