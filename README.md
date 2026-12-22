@@ -91,7 +91,7 @@ Set `FORWARDED_ALLOW_IPS` to Traefik's **actual peer IP on the shared Docker net
 FORWARDED_ALLOW_IPS=172.28.0.0/16
 ```
 
-This is only an example: container IPs can change after a container or network is recreated. Prefer a reserved Traefik IP, or trust the actual CIDR of an isolated network containing only trusted proxies, for example `172.28.0.0/16`. Do not write an interface address such as `172.28.0.3/16` as a network CIDR; the network would be `172.28.0.0/16`. Avoid `FORWARDED_ALLOW_IPS=*` in production. Uvicorn accepts trusted IPs or networks; only trust proxies that overwrite forwarded headers 【Uvicorn settings】(https://www.uvicorn.org/settings/).
+This is only an example: container IPs can change after a container or network is recreated.
 
 If the app returns `HTTPS/WSS required`, first confirm that `FORWARDED_ALLOW_IPS` is present inside the container and matches the proxy's actual source address. Also confirm Traefik sends `X-Forwarded-Proto: https`.
 
