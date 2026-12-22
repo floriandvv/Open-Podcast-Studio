@@ -29,11 +29,30 @@ A lightweight, self-hosted web application for remote podcast recording. Each gu
 - A current browser with `MediaRecorder`, `getUserMedia` and WebSocket support
 - Microphone/camera permissions for the devices and recording modes in use
 
-## Recommended deployment: Docker
+## Recommended deployment: Docker Compose
 
-The preferred deployment is the Docker image built from the repository Dockerfile. It includes FFmpeg, runs as an unprivileged user (UID 10001), and uses `/data` for persistent application state.
+Docker Compose with the public GitHub Container Registry image is the preferred deployment method. The included `docker-compose.yml` uses `ghcr.io/floriandvv/openpodcast:latest` and persists application state in `./data:/data`. The image runs as an unprivileged user (UID `10001`) and includes FFmpeg.
 
-Create a persistent host directory and make it writable by the image user. For production behind an HTTPS reverse proxy, use this minimal `.env`:
+Keep `docker-compose.yml` and `.env` in the same directory. The Compose file is:
+
+```yaml
+services:
+  openpodcast:
+    image: ghcr.io/floriandvv/openpodcast:latest
+    pull_policy: always
+    container_name: openpodcast
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data:/data
+```
+
+For a production deployment behind an HTTPS reverse proxy, use this minimal `.env`:
 
 ```dotenv
 DATA_DIR=/data
@@ -41,9 +60,9 @@ STUDIO_PRODUCTION=1
 STUDIO_ALLOWED_ORIGINS=https://podcast.example.org
 ```
 
-Replace the example origin with the exact public origin guests and hosts will use. Do not include a path or trailing slash. When testing locally without HTTPS, omit `STUDIO_PRODUCTION` (it defaults to `0`).
+Replace the example origin with the exact public origin guests and hosts use. Do not include a path or trailing slash. For local-only testing without HTTPS, set `STUDIO_PRODUCTION=0` and do not expose the instance publicly.
 
-Prepare the bind-mount directory on the host. The image runs as UID `10001`, so the directory must be owned by that UID and writable/traversable by it:
+Prepare persistent storage for the container user:
 
 ```bash
 mkdir -p ./data
@@ -51,11 +70,30 @@ sudo chown 10001:10001 ./data
 sudo chmod 700 ./data
 ```
 
-For an existing data directory, ensure its files and subdirectories are accessible to UID `10001` as needed.
+Start or update the service:
 
+```bash
+docker compose pull
+docker compose up
+```
 
+The first-start log includes a random one-time Admin password. Sign in as `admin`, save it securely and change it through Admin. The Host account has no password until one is set in Admin.
 
-On first startup, a random one-time Admin password is printed to the container log.
+The `latest` tag is mutable and is refreshed by the pull command. For reproducible deployments, pin an explicit release tag or digest instead.
+
+### Traefik and forwarded HTTPS headers
+
+With `STUDIO_PRODUCTION=1`, the app must see the external request as HTTPS/WSS. When Traefik terminates TLS and forwards plain HTTP to the container, Uvicorn must trust Traefik's forwarded headers. The Compose file passes `.env` into the container with `env_file`.
+
+Set `FORWARDED_ALLOW_IPS` to Traefik's **actual peer IP on the shared Docker network**, for example:
+
+```dotenv
+FORWARDED_ALLOW_IPS=172.28.0.3
+```
+
+This is only an example: container IPs can change after a container or network is recreated. Prefer a reserved Traefik IP, or trust the actual CIDR of an isolated network containing only trusted proxies, for example `172.28.0.0/16`. Do not write an interface address such as `172.28.0.3/16` as a network CIDR; the network would be `172.28.0.0/16`. Avoid `FORWARDED_ALLOW_IPS=*` in production. Uvicorn accepts trusted IPs or networks; only trust proxies that overwrite forwarded headers 【Uvicorn settings】(https://www.uvicorn.org/settings/).
+
+If the app returns `HTTPS/WSS required`, first confirm that `FORWARDED_ALLOW_IPS` is present inside the container and matches the proxy's actual source address. Also confirm Traefik sends `X-Forwarded-Proto: https`.
 
 
 Sign in as `admin`, save the password securely and change it through Admin. The Host account has no password until one is set in Admin. No `DEFAULT_ADMIN_PASSWORD` or `DEFAULT_HOST_PASSWORD` variable is used by this release.
