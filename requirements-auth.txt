@@ -17,7 +17,7 @@ httpx2>=2,<3
 python-multipart>=0.0.9,<1
 
 # Optional convenience: load environment variables from .env
-python-dotenv>=1,<2
+python-dotenv>=1.2.4,<2
 
 # System binaries required separately; these are not Python packages:
 # ffmpeg
