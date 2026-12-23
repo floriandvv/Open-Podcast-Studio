@@ -10,7 +10,7 @@ websockets>=13
 # Authentication and OIDC
 bcrypt>=4.1,<6
 itsdangerous>=2.2,<3
-Authlib>=1.8,<2
+Authlib>=1.9.12,<2
 argon2-cffi>=23.1,<26
 cryptography>=43,<47
 httpx2>=2,<3
