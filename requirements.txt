@@ -1,6 +1,6 @@
 # Open Podcast runtime dependencies
 fastapi>=0.115,<1
-uvicorn[standard]>=0.35,<1
+uvicorn[standard]>=0.58.0,<1
 websockets>=13,<16
 
 # Authentication / OIDC
