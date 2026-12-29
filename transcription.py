@@ -284,10 +284,17 @@ def read_speech(response, progress):
                 raise RuntimeError('Whisper Spring: invalid segment')
             start=item.get('start',item.get('startMs',item.get('start_ms')))
             end=item.get('end',item.get('endMs',item.get('end_ms')))
-            if not all(type(t) in (int,float) and 0<=t<10**12 for t in (start,end)) or end<=start:
+            if not all(type(t) in (int,float) and 0<=t<10**12 for t in (start,end)) or end<start:
                 if not item['text'].strip():
                     continue
                 raise RuntimeError('Whisper Spring: invalid segment time')
+            if end==start:
+                if not item['text'].strip():
+                    continue
+                # Preserve non-empty zero-duration words at their returned onset.
+                # Spring reports milliseconds; a 1 ms interval keeps downstream
+                # editors/exports valid without shifting adjacent segment starts.
+                end=start+1
             parts.append(dict(start=start/1000,end=end/1000,text=item['text']))
         elif event in ('done','completed','complete'):
             finished=True

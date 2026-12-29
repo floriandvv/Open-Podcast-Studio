@@ -72,7 +72,7 @@ def _check_deps():
 
 _check_deps()
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.2"
 _RUNTIME_DISTRIBUTIONS = (
     ("FastAPI", "fastapi"),
     ("Uvicorn", "uvicorn"),
