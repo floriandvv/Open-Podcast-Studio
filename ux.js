@@ -1,6 +1,6 @@
 /* Shared localized UI helpers. All new strings are in locale/de.json and en.json. */
 window.PodcastUX = {
-  t(key) { return window.OpenPodcastI18n.t('ux.'+key); },
+  t(key) { return window.OpenPodcastI18n.t(key.startsWith('ux.')?key:'ux.'+key); },
   error(error) {const key=error?.message||String(error);const i18n=window.OpenPodcastI18n;if(key.startsWith('ux.'))return i18n.t(key);if(error?.name==='RequestTimeoutError')return i18n.t('ux.request_timeout');if(error instanceof TypeError)return i18n.t('ux.network_error');return i18n.translateMessage?.(key)||key;},
   el(tag,text,attrs={}) {const n=document.createElement(tag);if(text!==undefined)n.textContent=text;for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);return n;},
   toast(message,kind='error') {
@@ -13,10 +13,17 @@ window.PodcastUX = {
     item.append(text,dismiss);area.append(item);while(area.children.length>3)area.children[0].remove();setTimeout(()=>item.remove(),12000);return item;
   },
   format(key,values={}) {return this.t(key).replace(/\{(\w+)\}/g,(all,k)=>Object.hasOwn(values,k)?String(values[k]):all);},
+  transcriptStatus(item) {
+    const status=['pending','processing','completed','failed'].includes(item.status)?item.status:'not_requested';
+    const parts=[item.status==='waiting'?this.t('ux.tr_wait'):this.t('transcription_'+status)];
+    if(Number.isFinite(item.progress_percent))parts.push(item.progress_percent+'%');
+    if(Number.isFinite(item.eta_seconds))parts.push(this.format('tr_eta',{seconds:item.eta_seconds}));
+    return parts.join(' / ');
+  },
   markerLabel(cat) {
-    const defaults={ad:'Werbung',cut_in:'Schnitt Anfang',cut_out:'Schnitt Ende'};
-    return Object.hasOwn(defaults,cat.id) && (!cat.label||cat.label===defaults[cat.id])
-      ? window.OpenPodcastI18n.t('host.'+cat.id) : (cat.label||cat.id);
+    const defaults={'Werbung':'ad','Schnitt Anfang':'cut_in','Schnitt Ende':'cut_out'};
+    const key=defaults[cat.label];
+    return key ? window.OpenPodcastI18n.t('host.'+key) : (cat.label||String(cat.id));
   },
   markerTime(ms) {
     ms=Math.max(0,Math.round(ms));

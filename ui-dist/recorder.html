@@ -1,0 +1,3318 @@
+<!doctype html>
+<html lang="de">
+<head>
+<script src="/assets/ux.js"></script>
+<meta charset="utf-8" />
+<script src="/assets/recording-media.js"></script>
+<script src="/assets/recording-formats.js"></script>
+<script src="/calls/call.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title id="pageTitle">Podcast Recorder</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #181b22;
+    --border: #2a2f3a;
+    --text: #e8eaed;
+    --muted: #9aa3b2;
+    --accent: #e5484d;
+    --accent-hover: #ff5a60;
+    --ok: #30a46c;
+    --ok-hover: #3cbf7e;
+    --warn: #f59e0b;
+    --warn-hover: #fbb040;
+  
+    /* Abgeleitete Flaechen; der Server ueberschreibt sie themebasiert. */
+    --muted-2: #6b7280;
+    --border-strong: #3a4150;
+    --surface-hover: #1c2029;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  .wrap {
+    max-width: 960px; margin: 0 auto; padding: 24px;
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  h1 { font-size: 22px; font-weight: 600; margin: 0; }
+  .sub { color: var(--muted); font-size: 15px; }
+
+  /* Gast-Branding: Logo als ruhiger Mittelpunkt, darunter eine klare Trennlinie. */
+  .guest-brand-head {
+    display: none;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    margin-bottom: 0;
+    padding-bottom: 18px;
+    border-bottom: 1px solid #3a4250;
+  }
+  .guest-brand-head.has-logo { display: flex; }
+  .guest-brand-head .lobby-brand {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    min-height: 125px;
+    background: transparent;
+  }
+  .guest-brand-head .lobby-brand.show { display: flex; }
+  .guest-brand-head .lobby-brand img {
+    display: block;
+    width: auto;
+    max-width: min(420px, 82vw);
+    height: auto;
+    max-height: 125px;
+    object-fit: contain;
+    background: transparent;
+  }
+  #brandTitle, #sessionInfo { display: none; }
+
+  .guest-name-intro {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: -8px;
+    margin-bottom: -8px;
+  }
+
+  /* Unauffälliger Echtzeit-Verbindungshinweis */
+  .conn-indicator {
+    display: inline-flex; align-items: center; gap: 7px;
+    margin-top: 0; font-size: 13px; color: var(--muted);
+    user-select: none;
+  }
+
+  .name-gate-title {
+    margin: 0;
+    font-size: 18px;
+    line-height: 1.3;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .conn-indicator .conn-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--muted); flex: 0 0 auto;
+    transition: background-color .2s ease, box-shadow .2s ease;
+  }
+  .conn-indicator[data-state="connected"] .conn-dot {
+    background: var(--ok);
+    box-shadow: 0 0 0 3px rgba(48,164,108,0.18);
+  }
+  /* Keep the connection pill semantic green even when branding changes */
+  .conn-indicator[data-state="connected"] .conn-text { color: var(--muted); }
+  .conn-indicator[data-state="connecting"] .conn-dot {
+    background: var(--warn);
+    animation: connPulse 1.1s ease-in-out infinite;
+  }
+  .conn-indicator[data-state="offline"] .conn-dot { background: var(--accent); }
+  .conn-indicator[data-state="offline"] .conn-text { color: var(--accent); }
+  @keyframes connPulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) {
+    .conn-indicator[data-state="connecting"] .conn-dot { animation: none; }
+  }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px;
+  }
+  video {
+    width: 100%; aspect-ratio: 16/9; background: #000;
+    border-radius: 8px; transform: scaleX(-1);
+    display: block;
+  }
+
+  /* ---------- Hochkant-/Portrait-Anzeige (reine Anzeigeeinstellung) ----------
+     Schaltet die Vorschau auf ein vertikales 9:16-Format um und dreht das
+     Kamerabild aufrecht, falls die Kamera physisch hochkant montiert ist.
+     Es wird NICHTS an der Aufnahme veraendert -- nur die Darstellung. */
+  #videoBox {
+    position: relative; width: 100%;
+    overflow: hidden; border-radius: 8px; background: #000;
+  }
+  /* Hochkant: die Box bekommt 9:16 und eine feste, kompakte Breite, damit
+     sie sich an das Videoformat anpasst (kein breiter Kasten mehr). */
+  body.portrait #videoBox {
+    width: 100%;
+    max-width: 420px;
+    aspect-ratio: 9 / 16;
+    margin: 0;
+  }
+  /* In Portrait wird die Groesse/Drehung des <video> per JS gesetzt. */
+  body.portrait #preview {
+    position: absolute; top: 50%; left: 50%; border-radius: 0;
+  }
+  /* Das Vorschau-Panel selbst soll im Hochkant-Modus nur so breit sein wie
+     noetig (schmiegt sich an die Videobox) statt die ganze Zeile zu fuellen. */
+  body.portrait #previewPanel {
+    width: max-content; max-width: 100%;
+  }
+
+  /* Umschalt-Leiste ueber der Vorschau (nur im Video-Modus sichtbar) */
+  .view-toolbar {
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  body.audio-only .view-toolbar { display: none; }
+  .view-toolbar .vt-hint { font-size: 13px; color: var(--muted); }
+  .toggle-btn {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 14px;
+    font-weight: 600; cursor: pointer; transition: border-color .15s, color .15s, background .15s;
+  }
+  .toggle-btn:hover { border-color: var(--border-strong); }
+  .toggle-btn.active { border-color: var(--ok); color: var(--ok); background: rgba(48,164,108,0.10); }
+
+  /* ---------- Portrait-Layout: Video links, Anzeigen rechts ---------- */
+  /* WICHTIG: #recorderUI hat ein inline display (per JS gesetzt), darum hier
+     mit !important arbeiten, sonst gewinnt das Inline-Style und das Grid
+     greift nicht -> Video bliebe oben als breiter Kasten stehen. */
+  @media (min-width: 760px) {
+    /* Portrait-Layout (Desktop/Tablet):
+       Oben: [ Video ] [ Pegel ] [ Aufnahmedauer ]
+       Unten: restliche Panels volle Breite (genau so breit wie oben zusammen).
+    */
+
+    /* Container bleibt optisch links „geankert“ */
+    body.portrait #recorderUI {
+      display: flex !important;
+      flex-direction: column !important;
+      gap: 16px;
+      align-items: flex-start;
+    }
+
+    /* Oberer Grid-Block */
+    body.portrait #topGrid {
+      display: grid;
+      grid-template-columns: max-content 52px max-content;
+      gap: 16px;
+      align-items: start;
+      width: max-content;
+      max-width: 100%;
+    }
+
+    body.portrait #topGrid > #previewPanel { grid-column: 1; }
+    body.portrait #topGrid > #vuWrap { grid-column: 2; }
+    body.portrait #topGrid > #durationPanel { grid-column: 3; }
+
+    /* Unterer Block: exakt so breit wie der obere Block */
+    body.portrait #bottomStack {
+      width: max-content;
+      max-width: 100%;
+    }
+
+    /* Panels unten sollen sich in der vorgegebenen Breite sauber umbrechen */
+    body.portrait #bottomStack .panel,
+    body.portrait #bottomStack .warn-banner {
+      width: 100%;
+    }
+
+    /* Pegel: exakt so hoch wie Video */
+    body.portrait #topGrid > #vuWrap {
+      align-self: stretch;
+      justify-self: start;
+      width: 52px;
+      padding: 10px 8px;
+      margin-top: 0;
+      height: var(--vu-h, 520px);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    body.portrait #topGrid > #vuWrap .vu-bar-rot {
+      flex: 1;
+      min-height: 0;
+      height: auto;
+      display: flex;
+      align-items: stretch;
+      justify-content: center;
+    }
+    body.portrait #topGrid > #vuWrap .vu-bar {
+      width: 16px;
+      height: 100%;
+      margin: 0 auto;
+    }
+
+    /* Aufnahmedauer-Panel soll „kompakt“ bleiben */
+    body.portrait #durationPanel {
+      align-self: start;
+      width: max-content;
+    }
+  }
+
+  /* Mobile/kleine Breiten: alles untereinander, Pegelanzeige direkt unter dem Video */
+  @media (max-width: 759px) {
+    body.portrait #vuWrap { margin-top: 12px; }
+  }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  select, button, input {
+    background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; font: inherit;
+  }
+  select { min-width: 0; max-width: 100%; width: 100%; text-overflow: ellipsis; }
+  /* Geraete-Auswahlfelder: flexibel, duerfen schrumpfen (min-width:0!), damit
+     lange Geraetenamen das Feld nicht ueber den Container hinaus dehnen. */
+  .dev-field { flex: 1 1 200px; min-width: 0; }
+  body.portrait .dev-field { flex: 1 1 100%; }
+  button {
+    cursor: pointer; font-weight: 600;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  button:hover:not(:disabled) { border-color: var(--border-strong); }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .dot {
+    display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+    background: var(--accent); margin-right: 8px; vertical-align: middle;
+    animation: pulse 1.2s infinite;
+  }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
+  .stat { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .stat .k { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; }
+  .stat .v { font-size: 18px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .log {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; height: 140px; overflow-y: auto;
+    font-family: "JetBrains Mono", monospace; font-size: 14px; color: var(--muted);
+  }
+  .log .ok { color: var(--ok); }
+  .log .err { color: var(--accent); }
+  .log .warn { color: var(--warn); }
+  label { font-size: 14px; color: var(--muted); display: block; margin-bottom: 4px; }
+
+  /* ---------- VU-Meter ---------- */
+  .vu-wrap { margin-top: 12px; }
+  .vu-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .vu-label { font-size: 14px; color: var(--muted); }
+  .vu-peak { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .vu-peak.clip { color: var(--accent); font-weight: 600; }
+  .vu-bar {
+    position: relative; height: 14px; background: var(--bg);
+    border: 1px solid var(--border); border-radius: 6px; overflow: hidden;
+  }
+  .vu-fill {
+    height: 100%; width: 0%;
+    background: var(--ok);
+    transition: background-color 80ms linear;
+  }
+  .vu-fill.warn { background: var(--warn); }
+  .vu-fill.clip { background: var(--accent); }
+  .vu-marker {
+    position: absolute; top: 0; bottom: 0; width: 2px;
+    background: rgba(255,255,255,0.25);
+  }
+  /* Gelb ab 50%, Rot ab 90% */
+  .vu-marker.m50 { left: 50%; }
+  .vu-marker.m90 { left: 90%; }
+  .vu-hint { font-size: 13px; color: var(--muted); margin-top: 4px; }
+
+  /* ---------- VU-Meter im Hochkant-Modus: echter vertikaler Balken ----------
+     Der Balken waechst von UNTEN nach oben. Die Fuellung wird per JS ueber
+     height (statt width) gesteuert. Der Balken fuellt den verfuegbaren Platz;
+     die Gesamthoehe des Panels wird per --vu-h an die Videohoehe gekoppelt. */
+  body.portrait .vu-bar {
+    width: 16px;
+    height: 100%;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column-reverse; /* Fuellung waechst von unten */
+    transform: none;
+  }
+  body.portrait .vu-fill {
+    width: 100%;
+    height: 0%;
+    transition: background-color 80ms linear;
+  }
+  /* Marker im vertikalen Balken: 50% / 90% von UNTEN gemessen. */
+  body.portrait .vu-marker {
+    top: auto; bottom: 0; left: 0; right: 0;
+    width: auto; height: 2px;
+  }
+  body.portrait .vu-marker.m50 { bottom: 50%; }
+  body.portrait .vu-marker.m90 { bottom: 90%; }
+  /* Wrapper streckt den Balken vertikal ueber den verbleibenden Platz. */
+  body.portrait .vu-bar-rot {
+    flex: 1; min-height: 0; height: auto;
+    display: flex; align-items: stretch; justify-content: center;
+  }
+  body.portrait .vu-head { flex-direction: column; align-items: flex-start; gap: 2px; }
+  body.portrait .vu-label, body.portrait .vu-peak { white-space: normal; word-break: break-word; }
+
+  /* Portrait-TopGrid erzwingt vertikale Darstellung (auch im Audio-only). */
+  body.portrait #topGrid #vuWrap .vu-bar { height: 100% !important; width: 16px !important; }
+  body.portrait #topGrid #vuWrap .vu-fill { width: 100% !important; height: 0%; }
+  body.portrait #topGrid #vuWrap .vu-marker { left: 0; right: 0; width: auto; height: 2px; top: auto; }
+  body.portrait #topGrid #vuWrap .vu-marker.m50 { bottom: 50%; left: 0; }
+  body.portrait #topGrid #vuWrap .vu-marker.m90 { bottom: 90%; left: 0; }
+
+  /* ---------- Warn-Banner bei laufender Aufnahme ---------- */
+  .warn-banner {
+    display: none;
+    background: rgba(229,72,77,0.12);
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    padding: 10px 12px;
+    color: var(--text);
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  .warn-banner.show { display: block; }
+  .warn-banner.pending { background: rgba(245,158,11,0.12); border-color: var(--warn); }
+  .warn-banner.pending b { color: var(--warn); }
+  .warn-banner b { color: var(--accent); }
+
+  /* ---------- Clipping-Warnung ---------- */
+  .clip-banner {
+    display: none;
+    background: rgba(229,72,77,0.16);
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    padding: 10px 12px;
+    color: var(--text);
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  .clip-banner.show { display: block; }
+  .clip-banner b { color: var(--accent); }
+
+  /* ---------- Bereitschaft + Startpruefung ---------- */
+  .ready-panel { display: none; }
+  .ready-panel.show { display: block; }
+  .ready-row {
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+  }
+  .ready-btn {
+    padding: 10px 18px; font-size: 15px; font-weight: 600;
+  }
+  .ready-btn.is-ready { background: var(--ok); border-color: var(--ok); }
+  .check-list { list-style: none; margin: 10px 0 0; padding: 0;
+                display: flex; flex-direction: column; gap: 6px; }
+  .check-list li { font-size: 14px; color: var(--muted);
+                   display: flex; gap: 8px; align-items: baseline; }
+  .check-list li .mark { font-weight: 700; }
+  .check-list li.ok  .mark { color: var(--ok); }
+  .check-list li.bad .mark { color: var(--accent); }
+  .check-list li.bad { color: var(--text); }
+
+  /* ---------- Host-gesteuerter Modus-Hinweis (read-only fuer den Gast) ---------- */
+  .host-info {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    font-size: 14px; color: var(--muted); margin-bottom: 10px;
+  }
+  .host-info .badge {
+    border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px;
+    background: var(--bg); color: var(--text); font-weight: 600;
+  }
+  .host-info .badge.audio { border-color: var(--warn); color: var(--warn); }
+  .host-info .badge.video { border-color: var(--ok); color: var(--ok); }
+
+  /* ---------- Audio-only (Default, host-gesteuert) ----------
+     Im Audio-Only-Modus wird KEIN Videorahmen angezeigt:
+     - Das komplette Vorschau-Panel wird ausgeblendet (kein schwarzer Rahmen).
+     - Kamera-Auswahl wird ausgeblendet. */
+  .audio-placeholder {
+    display: none; width: 100%; border-radius: 8px;
+    background: var(--bg); border: 1px solid var(--border);
+    align-items: center; justify-content: center; flex-direction: column; gap: 8px;
+    color: var(--muted); font-size: 16px; padding: 28px 16px;
+  }
+  .audio-placeholder .ico { font-size: 48px; }
+
+  body.audio-only #previewPanel { display: none !important; }
+  body.audio-only #preview { display: none !important; }
+  body.audio-only #camRow { display: none !important; }
+  /* Video-Modus: Platzhalter aus, Video an */
+  body:not(.audio-only) .audio-placeholder { display: none !important; }
+
+  /* ---------- Debug-Panels: nur sichtbar, wenn der HOST Debug-Level > 0 setzt ---------- */
+  #debugPanels { display: none; flex-direction: column; gap: 16px; }
+  body.debug #debugPanels { display: flex; }
+
+  /* ---------- Countdown-Overlay ---------- */
+  .countdown-overlay {
+    position: fixed; inset: 0; z-index: 1000;
+    display: none; align-items: center; justify-content: center; flex-direction: column;
+    background: color-mix(in srgb, var(--bg) 94%, transparent); backdrop-filter: blur(4px);
+    color: var(--text); text-align: center;
+  }
+  .countdown-overlay.show { display: flex; }
+  .countdown-overlay .cd-label { font-size: 24px; color: var(--muted); margin-bottom: 8px; letter-spacing: 1px; }
+  .countdown-overlay .cd-num {
+    font-size: 200px; font-weight: 800; line-height: 1;
+    font-variant-numeric: tabular-nums; color: var(--accent);
+  }
+  .countdown-overlay .cd-num.go { color: var(--ok); font-size: 120px; }
+  @keyframes cdPop {
+    0%   { transform: scale(0.4); opacity: 0; }
+    25%  { transform: scale(1.12); opacity: 1; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+  .countdown-overlay .cd-num.pop { animation: cdPop 0.9s ease-out; }
+
+  :root{--guest-gap:16px}
+  [hidden]{display:none!important}
+  body[data-guest-phase="consent"] .wrap > :not(#consentGate){display:none!important}
+  body[data-guest-phase="name"] .wrap > :not(#nameGate){display:none!important}
+  #consentGate{display:flex;flex-direction:column;gap:16px}
+  #consentGate h1,#consentGate p{margin:0}
+  #consentGate input[type=checkbox]{width:auto;margin-right:6px}
+  #topGrid,#bottomStack{display:grid;gap:var(--guest-gap);min-width:0}
+  #recorderUI{gap:var(--guest-gap)!important}
+  #topGrid>.panel,#bottomStack>.panel,#bottomStack>.call-panel{margin:0!important;min-width:0}
+  #bottomStack{width:100%!important;max-width:100%}
+  #durationPanel,#vuWrap{box-sizing:border-box}
+  @media(max-width:759px){body.portrait #topGrid{display:grid;grid-template-columns:minmax(0,1fr)}body.portrait #vuWrap{margin:0!important}}
+
+</style>
+<style>
+  .lobby-brand-name{display:block;margin-top:8px;color:var(--text);font-weight:700;font-size:18px}
+  .lobby-brand:not(.show) .lobby-brand-name{margin-top:0}
+</style>
+<!-- Branding zuletzt: ueberschreibt die :root-Defaults oben. -->
+<!--BRANDING-->
+</head>
+<body class="audio-only" data-guest-phase="consent">
+<main class="wrap" id="main-content" tabindex="-1">
+  <section class="panel" id="consentGate" data-i18n-aria-label="ux.consent_settings" aria-label="Aufnahme und Datenschutz"><p id="consentLoading" role="status"></p></section>
+  <div class="guest-brand-head">
+    <div class="lobby-brand" id="lobbyBrand" aria-label="Marke des Aufnahmestudios">
+      <img id="lobbyBrandImg" alt="" />
+      <span class="lobby-brand-name" id="lobbyBrandName"></span>
+    </div>
+  </div>
+
+  <div class="guest-name-intro">
+    <!-- Unauffälliger Verbindungshinweis: zeigt, dass der Echtzeit-Kanal steht. -->
+    <div class="conn-indicator" id="connIndicator" data-state="connecting" role="status" aria-live="polite">
+      <span class="conn-dot" aria-hidden="true"></span>
+      <span class="conn-text" id="connText">verbinde…</span>
+    </div>
+  </div>
+
+  <!-- Name-Gate: wird angezeigt, bis der Gast seinen Namen eingegeben hat -->
+  <div class="panel" id="nameGate">
+    <h1 class="name-gate-title" id="nameGateTitle">Bitte Namen eingeben</h1>
+    <div class="row" style="margin-top: 8px;">
+      <label class="visually-hidden" for="nameInput">Dein Name</label>
+      <input id="nameInput" type="text" placeholder="z.B. Anna Schmidt" autocomplete="name"
+             style="flex:1; min-width: 220px;" maxlength="60"
+             aria-describedby="nameHint" />
+      <button id="nameBtn">Weiter</button>
+    </div>
+    <div class="sub" id="nameHint" role="status" aria-live="polite" style="margin-top: 8px;">
+      Erlaubt: Buchstaben, Zahlen, Leerzeichen, Bindestrich.
+    </div>
+  </div>
+
+  <!-- Recorder-UI: bleibt versteckt, bis Name eingegeben wurde -->
+  <div id="recorderUI" style="display: none; flex-direction: column; gap: 16px;">
+
+    <!-- Portrait-Layout: oberer Block (Video + Pegel + Dauer) -->
+    <div id="topGrid">
+
+      <!-- Vorschau-Panel: im Audio-Only-Modus komplett ausgeblendet (kein schwarzer Rahmen) -->
+      <div class="panel" id="previewPanel">
+      <div class="view-toolbar" id="viewToolbar">
+        <button id="portraitBtn" class="toggle-btn" type="button" aria-pressed="false">Hochkant-Ansicht</button>
+        <button id="flip180Btn" class="toggle-btn" type="button" aria-pressed="false" style="display:none;">Um 180° drehen</button>
+      </div>
+      <div id="videoBox">
+        <video id="preview" autoplay muted playsinline></video>
+      </div>
+    </div>
+
+    <div class="panel" id="vuWrap">
+      <div class="vu-wrap" style="margin-top:0;">
+        <div class="vu-head">
+          <span class="vu-label">Mikrofon-Pegel</span>
+          <span class="vu-peak" id="vuPeak">−∞ dB</span>
+        </div>
+        <div class="vu-bar-rot">
+          <div class="vu-bar">
+            <div class="vu-fill" id="vuFill"></div>
+            <div class="vu-marker m50" title="Gelb ab 50%"></div>
+            <div class="vu-marker m90" title="Clipping-Warnung"></div>
+          </div>
+        </div>
+        <div class="vu-hint" id="vuHint">Ziel: regelmäßig im gelben Bereich, nie im roten.</div>
+      </div>
+    </div>
+
+    <div class="panel" id="durationPanel">
+      <div class="stat" style="min-width: 160px;">
+        <div class="k">Aufnahmedauer</div><div class="v" id="duration">00:00</div>
+      </div>
+    </div>
+
+    </div> <!-- /#topGrid -->
+
+    <div id="bottomStack">
+
+      <!-- Clipping-Warnung: erscheint, sobald das Signal übersteuert -->
+      <div class="clip-banner" id="clipBanner" role="alert" aria-live="assertive">
+        <b>Dein Ton übersteuert.</b>
+        <span id="clipBannerText">Sprich etwas leiser oder verringere die Eingangsverstärkung.</span>
+      </div>
+
+      <!-- Bereitschaft: Selbstprüfung + aktive Bereit-Meldung -->
+      <div class="panel ready-panel" id="readyPanel" hidden>
+        <b>Bereit für die Aufnahme?</b>
+        <div class="ready-row" style="margin-top:12px">
+          <button id="readyBtn" class="ready-btn" type="button" aria-pressed="false" hidden disabled>
+            Ich bin bereit
+          </button>
+          <span class="sub" id="readyHint">Der Host startet erst, wenn du bereit bist.</span>
+        </div>
+      </div>
+
+      <!-- Warn-Banner: nur sichtbar, solange Aufnahme/Upload läuft -->
+      <div class="warn-banner" id="warnBanner">
+        <b>Aufnahme läuft.</b> Bitte schließe diesen Tab oder Browser <b>nicht</b>, bevor alle Chunks hochgeladen sind — sonst geht der Rest der Aufnahme verloren.
+      </div>
+
+      <!-- Debug-Panels: NUR sichtbar, wenn der Host ein Debug-Level > 0 setzt -->
+      <div id="debugPanels">
+        <div class="panel">
+          <div class="stats">
+            <div class="stat"><div class="k">Dauer</div><div class="v" id="durationDbg">00:00</div></div>
+            <div class="stat"><div class="k">Chunks</div><div class="v" id="chunkCount">0</div></div>
+            <div class="stat"><div class="k">Aufgenommen</div><div class="v" id="recSize">0 MB</div></div>
+            <div class="stat"><div class="k">Hochgeladen</div><div class="v" id="upSize">0 MB</div></div>
+            <div class="stat"><div class="k">Queue</div><div class="v" id="queueLen">0</div></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <label>Log (Debug, vom Host aktiviert)</label>
+          <div class="log" id="log"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <!-- Read-only: zeigt dem Gast, was der HOST eingestellt hat -->
+        <div class="host-info">
+          <span>Vom Host gesteuert:</span>
+          <span class="badge audio" id="modeBadge">Nur Audio</span>
+          <span id="ctrlHint">Start &amp; Stopp übernimmt der Host.</span>
+        </div>
+
+        <!-- Audio-Only-Hinweis statt Videorahmen -->
+      <div class="audio-placeholder" id="audioPlaceholder">
+        <div class="ico">Audio</div>
+        <div>Audio-Only-Modus — keine Kamera aktiv. Achte auf deinen Mikrofon-Pegel unten.</div>
+      </div>
+
+      <div class="row" style="margin-bottom: 12px;">
+        <div id="camRow" class="dev-field">
+          <label>Kamera</label>
+          <select id="camSel"></select>
+        </div>
+        <div class="dev-field">
+          <label>Mikrofon</label>
+          <select id="micSel"></select>
+        </div>
+        <div class="dev-field">
+          <label>Tonausgabe (Lautsprecher)</label>
+          <select id="spkSel"></select>
+        </div>
+      </div>
+      <div class="row">
+        <span id="status" class="sub">Initialisiere…</span>
+      </div>
+    </div>
+
+    <p id="recordingSafety" class="sub" role="status" hidden></p>
+    </div> <!-- /#bottomStack -->
+
+  </div>
+</main>
+
+<!-- Countdown-Overlay: grosser, nicht zu uebersehender 3-2-1-Countdown -->
+<div class="countdown-overlay" id="countdownOverlay">
+  <div class="cd-label" id="cdLabel">Aufnahme startet in…</div>
+  <div class="cd-num pop" id="cdNum">3</div>
+</div>
+
+<script>
+(() => {
+  // ---------- Config ----------
+  const mediaOwner = new PodcastMedia.MediaOwner();
+  const uploadBudget = new PodcastMedia.UploadBudget({onState:state=>{
+    const text=PodcastUX.format('upload_state_'+state,{rate:uploadBudget.config.upload_kbps});
+    log(text,['call','recording','slow'].includes(state)?'warn':'info');
+    if(['call','recording','slow'].includes(state))console.warn(text);else console.info(text);
+  }});
+  let guestCall = null, recordingStarting = false;
+  let recordingStartTask = null, recordingStopTask = null;
+  let captureGeneration = 0, recordingError = '';
+  let consentPromise = null, recordingOutput = null;
+  let pendingUploadController = null;
+  let CHUNK_MS = 5000;
+  let VIDEO_BITRATE = 5_000_000;
+  let AUDIO_BITRATE = 192_000;
+  let AUDIO_SAMPLE_RATE = 48000;
+  let captureProfile = null, studioPolicy = null, studioGuest = null;
+  let consentGranted = false, diagnosticsConsent = false, storageFault = false;
+  let trackManifest = null, persistChain = Promise.resolve(), finalizing = false;
+  let uploadRate = 0, uploadRetries = 0;
+  let studioEvents = [], lastMonitorTick = Date.now(), maxDurationTimer = null;
+  let releaseRecorderLease = null;
+  const studioEvent = type => { studioEvents.push({type, at: Date.now()}); studioEvents = studioEvents.slice(-200); };
+  const tokenFingerprint = async () => sha256(new TextEncoder().encode(legacyGuest ? guestToken : 'guest-session\0'+guestClientSecret+'\0'+studioGuest));
+  async function sha256(data) {
+    const bytes = data instanceof Blob ? await data.arrayBuffer() : data;
+    return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
+  }
+  async function studioFetch(url, options = {}) {
+    const controller = new AbortController();
+    let timedOut=false;
+    const timer = setTimeout(()=>{timedOut=true;controller.abort();}, url.includes('/finish/') ? 1800000 : 60000);
+    try {
+      const response = await fetch(url, {...options, signal:controller.signal,
+        headers:{...options.headers, Authorization:'Bearer '+guestToken, 'X-Guest-Client':guestClientSecret}});
+      const data = await response.json().catch(()=>({}));
+      if (!response.ok || data.ok === false) {
+        const error = new Error(typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail || response.status));
+        error.status=response.status; throw error;
+      }
+      return data;
+    } catch(error) {
+      if(timedOut){const timeout=new Error('ux.request_timeout');timeout.name='RequestTimeoutError';throw timeout;}
+      throw error;
+    } finally { clearTimeout(timer); }
+  }
+  async function loadCaptureProfile() {
+    const value = await studioFetch(`${SERVER}/api/studio/bootstrap/${room}`);
+    captureProfile=value.profile;studioPolicy=value.policy;studioGuest=value.guest;
+    uploadBudget.configure(studioPolicy);
+    CHUNK_MS=captureProfile.chunk_ms;VIDEO_BITRATE=captureProfile.video_bitrate;
+    AUDIO_BITRATE=captureProfile.audio_bitrate;AUDIO_SAMPLE_RATE=captureProfile.sample_rate;
+    audioOnly=!captureProfile.video;
+    return value;
+  }
+  async function askRecordingConsent() {
+    if (consentGranted) return;
+    if (consentPromise) return consentPromise;
+    consentPromise = showRecordingConsent(); return consentPromise;
+  }
+  async function saveConsentReceipt(room, displayedDigest) {
+    return studioFetch(`${SERVER}/api/studio/consent/${room}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({accepted:true,digest:displayedDigest})});
+  }
+  async function showRecordingConsent() {
+    document.body.dataset.guestPhase='consent';
+    const {el,t,error}=PodcastUX,panel=$('consentGate');panel.hidden=false;
+    let displayedDigest=studioPolicy.consent_digest;
+    const title=el('h1',t('consent_settings')),text=el('p',studioPolicy.consent_text,{translate:'no','data-i18n-ignore':'',lang:studioPolicy.consent_locale||window.OpenPodcastI18n.locale});
+    text.style.whiteSpace='pre-wrap';
+    const checkbox=el('input',undefined,{type:'checkbox',id:'recordingConsent'}),label=el('label',undefined,{for:'recordingConsent'});
+    label.append(checkbox,document.createTextNode(' '+t('consent_checkbox')));
+    const diag=el('input',undefined,{type:'checkbox',id:'diagnosticConsent'}),diagnostics=el('label',undefined,{for:'diagnosticConsent'});
+    diagnostics.append(diag,document.createTextNode(' '+t('diagnostics_optin')));diagnostics.hidden=!studioPolicy.collect_device_metadata;
+    const button=el('button',t('consent_accept'),{type:'button'}),status=el('p','',{role:'status'});button.disabled=true;
+    checkbox.onchange=()=>button.disabled=!checkbox.checked;
+    panel.replaceChildren(title,text,label,diagnostics,button,status);
+    await new Promise(resolve=>button.onclick=async()=>{
+      if(!checkbox.checked)return;button.disabled=true;
+      try{await saveConsentReceipt(room,displayedDigest);
+        consentGranted=true;diagnosticsConsent=diag.checked;panel.hidden=true;document.body.dataset.guestPhase='name';$('nameInput').focus();resolve();
+      }catch(e){
+        status.textContent=error(e);
+        if(e.status===409){
+          checkbox.checked=false;button.disabled=true;
+          try{await loadCaptureProfile();text.textContent=studioPolicy.consent_text;text.lang=studioPolicy.consent_locale;displayedDigest=studioPolicy.consent_digest;}
+          catch(refreshError){status.textContent=error(refreshError);}
+        }else button.disabled=!checkbox.checked;
+      }
+    });
+  }
+  const SERVER = location.origin;        // gleicher Host wie Server
+
+  // ---------- Video-Codec-Auswahl (Feature 9) ----------
+  // Standard: VP8/VP9 in einem WebM-Container (Chrome, Edge, Firefox).
+  // Fallback: H.264 in MP4 fuer Safari, der WebM/VP8/9 nicht aufnehmen kann.
+  // Der Server transkodiert ohnehin nach WAV und erzeugt zusaetzlich eine
+  // H.264-MP4. Wir liefern hier also bevorzugt das, was der Browser sauber
+  // produzieren kann.
+  // ---------- Session aus Token ----------
+  // Der Raum steckt im Token – nicht in der URL.
+  // Wir lesen room erst nach erfolgreicher Token-Aufloesung.
+  const params = new URLSearchParams(location.search);
+  let invitationToken = params.get("token") || '';
+  let guestToken = invitationToken, guestClientSecret='', identityReady=false, legacyGuest=false;
+  let resumeGuestToken='';
+  function randomClientSecret(){const b=new Uint8Array(32);crypto.getRandomValues(b);return [...b].map(v=>v.toString(16).padStart(2,'0')).join('');}
+  function loadGuestSecret(){
+    try{
+      const saved=JSON.parse(localStorage.getItem('openpodcast-guest-session:'+room)||'null');
+      if(saved){guestClientSecret=saved.client||'';resumeGuestToken=saved.credential||'';}
+      if(!guestClientSecret){guestClientSecret=localStorage.getItem('openpodcast-guest-client:'+invitationToken)||'';resumeGuestToken=invitationToken;}
+    }catch{}
+    if(!/^[0-9a-f]{64}$/.test(guestClientSecret))guestClientSecret=randomClientSecret();
+    // Preserve the browser proof even when the admission response is lost.
+    try{localStorage.setItem('openpodcast-guest-session:'+room,JSON.stringify({client:guestClientSecret,credential:resumeGuestToken}));}catch{}
+  }
+  async function claimGuestIdentity(){
+    const value=await PodcastUX.request(`${SERVER}/api/studio/join/${encodeURIComponent(room)}`,{
+      method:'POST',headers:{Authorization:'Bearer '+invitationToken,'X-Guest-Client':guestClientSecret},body:JSON.stringify({resume_token:resumeGuestToken})});
+    guestToken=value.token;studioGuest=value.guest;legacyGuest=!!value.legacy;invitationToken=value.invitation_token;
+    try{localStorage.setItem('openpodcast-guest-session:'+room,JSON.stringify({client:guestClientSecret,credential:guestToken}));}catch{}
+    const url=new URL(location.href);url.searchParams.set('token',invitationToken);url.searchParams.delete('guest');history.replaceState(null,'',url.toString());
+    return value;
+  }
+  async function lockGuestIdentity(){
+    if(!navigator.locks)throw new Error('ux.guest_multitab_unsupported');
+    const acquired=await new Promise((resolve,reject)=>{
+      navigator.locks.request('openpodcast-recorder-'+studioGuest,{ifAvailable:true},async lock=>{
+        if(!lock){resolve(false);return;}const held=new Promise(done=>{releaseRecorderLease=done;});resolve(true);await held;
+      }).catch(reject);
+    });
+    if(!acquired)throw new Error('ux.guest_identity_busy');
+    identityReady=true;
+  }
+  window.addEventListener('pagehide',()=>{releaseRecorderLease?.();releaseRecorderLease=null;});
+  window.addEventListener('pageshow',e=>{if(e.persisted&&identityReady)location.reload();});
+
+  let room = null;           // wird durch resolveToken() gesetzt
+  let guest = null;          // wird durch Name-Gate gesetzt
+  let displayName = null;    // Original-Name fuer Anzeige
+  // Session-ID kommt vom Host (command.session). Fallback nur für sehr alte Hosts.
+  let sessionId = "";
+
+  // Token beim Server pruefen und Raum ermitteln
+
+  // ---------- Punkt 8: Lobby-Praesenz ----------
+  // Der Host soll sehen, dass jemand da ist, bevor ein Name existiert.
+  // One identity per document: duplicated tabs must not share lobby entries.
+  function lobbyClientId() {
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    return [...bytes].map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  let lobbyId = lobbyClientId();
+  let lobbyStage = "joining";
+  let lobbyTimer = null;
+
+  async function lobbyPing(extra = {}) {
+    if (!room) return;
+    try {
+      await fetch(`${SERVER}/lobby/${encodeURIComponent(room)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization:'Bearer '+guestToken, 'X-Guest-Client':guestClientSecret },
+        keepalive: !!extra.leave,
+        body: JSON.stringify({
+          token: guestToken, client_id: lobbyId, stage: lobbyStage, ...extra,
+        }),
+      });
+    } catch {}
+  }
+
+  function startLobbyPresence() {
+    if (lobbyTimer) return;
+    lobbyPing();
+    lobbyTimer = setInterval(lobbyPing, 10000);
+  }
+
+  function stopLobbyPresence(leave) {
+    if (lobbyTimer) { clearInterval(lobbyTimer); lobbyTimer = null; }
+    if (leave) lobbyPing({ leave: true });
+  }
+
+  // Tab geschlossen, bevor ein Name eingegeben wurde -> Eintrag sofort raus.
+  window.addEventListener("pagehide", () => { if (lobbyTimer) stopLobbyPresence(true); });
+  window.addEventListener("pageshow", event => {
+    if (event.persisted && !guest && room) {
+      lobbyId = lobbyClientId();
+      startLobbyPresence();
+    }
+  });
+
+  async function resolveToken() {
+    if(identityReady)return true;
+    if (!invitationToken) { location.href = "/token_error.html"; return false; }
+    try {
+      const res  = await fetch(`${SERVER}/token/resolve?token=${encodeURIComponent(invitationToken)}`);
+      if (!res.ok) { location.href = "/token_error.html"; return false; }
+      const data = await res.json();
+      if (!data.ok) { location.href = "/token_error.html"; return false; }
+      room = data.room;
+      loadGuestSecret();
+      await claimGuestIdentity();
+      await lockGuestIdentity();
+      await loadCaptureProfile();
+      await askRecordingConsent();
+      // Sofort in der Lobby anmelden -- noch vor der Namenseingabe.
+      lobbyStage = guest ? "named" : "naming";
+      startLobbyPresence();
+      if (data.locale && window.OpenPodcastI18n) {
+        try { await window.OpenPodcastI18n.load(data.locale); }
+        catch (error) { console.warn('Locale refresh failed; using embedded translations.', error); }
+      }
+      const daysLeft = Math.ceil((data.expires_at - Date.now() / 1000) / 86400);
+
+      // Nur solange der Gast noch keinen Namen bestätigt hat, den Hinweis zeigen.
+      // Sobald guest gesetzt ist, darf dieser Text nie wieder den Header überschreiben.
+      if (!guest) {
+        const sessionInfo = $("sessionInfo");
+        if (sessionInfo) {
+          sessionInfo.textContent=PodcastUX.t('room_invitation_hint');
+        }
+      }
+      return true;
+    } catch(e) {
+      identityReady=false;releaseRecorderLease?.();releaseRecorderLease=null;
+      $('consentLoading').textContent=PodcastUX.error(e);
+      return false;
+    }
+  }
+
+  // ---------- State ----------
+  let stream = null;
+  let recorder = null;
+  let isRecording = false;
+  let mediaExt = "webm";     // Endung der MediaRecorder-Chunks (Feature 9)
+  let portrait = false;      // Hochkant-Anzeige (reine Anzeigeeinstellung)
+  let flip180 = false;       // zusaetzliche 180-Grad-Drehung (Kamera andersrum montiert)
+  // Host-gesteuerte Einstellungen (Gast hat KEINE eigene Kontrolle darueber):
+  let audioOnly = true;      // Default = Audio-Only (kann der Host abschalten)
+  let debugLevel = 0;        // 0 = aus; >0 = Log/Stats sichtbar
+  let countingDown = false;  // laeuft gerade das Countdown-Overlay?
+  let startTs = 0;
+  let durationTimer = null;
+  let chunkIndex = 0;
+  let recBytes = 0;
+  let upBytes = 0;
+  // Payload bytes with a verified HTTP receipt, not link capacity or send policy.
+  const liveAckWindow = [];
+  const liveMeterStarted = performance.now();
+  function pruneLiveAcks(now) {
+    while (liveAckWindow.length && liveAckWindow[0][0] <= now - 15000) liveAckWindow.shift();
+  }
+  function liveUploadRate(now = performance.now()) {
+    pruneLiveAcks(now);
+    if (now - liveMeterStarted < 15000) return null;
+    return liveAckWindow.reduce((sum, item) => sum + item[1], 0) * 8 / 15000;
+  }
+
+  // Upload-Queue im RAM (schnell) + optional gespiegelt in IndexedDB (crash-safe)
+  const uploadQueue = [];
+  let uploaderRunning = false;
+
+  // ---------- Helpers ----------
+  const $ = id => document.getElementById(id);
+
+  // Branding bereits im <head> serverseitig verfügbar: kein zusätzlicher
+  // Request und kein sichtbares Nachladen in der Gast-Lobby.
+  (() => {
+    const b = window.__BRANDING__;
+    const wrap = $("lobbyBrand");
+    const img = $("lobbyBrandImg");
+    const name = $("lobbyBrandName");
+    if (name && b && b.ok) name.textContent = b.name || "Podcast Studio";
+    if (b && b.ok && b.name) document.title = 'Recorder · ' + b.name;
+    // Logo-Variante passend zum Hintergrund.
+    const src = (b && b.ok)
+      ? ((window.OpenPodcastBranding && window.OpenPodcastBranding.logoUrl()) || b.logo || b.favicon)
+      : "";
+    if (!wrap || !img || !src) return;
+    img.src = src;
+    img.alt = b.name || "";
+    wrap.classList.add("show");
+  })();
+
+  const fmtMB = b => (b / 1024 / 1024).toFixed(2) + " MB";
+  const fmtTime = ms => {
+    const s = Math.floor(ms / 1000);
+    return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+  };
+  let consoleBuf = [];
+  function log(msg, cls="", showToGuest=true) {
+    msg=window.OpenPodcastI18n?.s(String(msg))||String(msg);
+    const el = $("log");
+    if (el && showToGuest) {
+      const line = document.createElement("div");
+      line.className = cls;
+      line.textContent = new Date().toLocaleTimeString(window.OpenPodcastI18n?.locale || document.documentElement.lang || 'de') + "  " + msg;
+      const followTail = el.scrollHeight - el.clientHeight - el.scrollTop <= 30;
+      const previousTop = el.scrollTop;
+      el.appendChild(line);
+      el.scrollTop = followTail ? el.scrollHeight : previousTop;
+    }
+    try {
+      consoleBuf.push({ ts: Date.now()/1000, level: cls || 'info', msg: String(msg).slice(0,400) });
+      if (consoleBuf.length > 400) consoleBuf = consoleBuf.slice(-300);
+    } catch {}
+  }
+  function setStatus(s) { const el = $("status"); if (el) el.textContent = s; }
+
+  // ---------- Host-gesteuerte Einstellungen anwenden ----------
+  // audio_only + debug_level kommen ausschliesslich vom Host (via /poll).
+  // Der Gast kann sie nicht selbst aendern.
+  function applyHostSettings(s) {
+    if (!s) return;
+
+    if (typeof s.audio_only === "boolean") {
+      const changed = (s.audio_only !== audioOnly);
+      audioOnly = s.audio_only;
+      // IMMER setzen (nicht nur bei Aenderung), damit die Klasse auch beim
+      // allerersten Heartbeat sicher gesetzt ist (Default true == Server true).
+      document.body.classList.toggle("audio-only", audioOnly);
+      const badge = $("modeBadge");
+      if (badge) {
+        badge.textContent = audioOnly ? "Nur Audio" : "Video + Audio";
+        badge.classList.toggle("audio", audioOnly);
+        badge.classList.toggle("video", !audioOnly);
+      }
+      if (changed) {
+        log(audioOnly ? "Host-Modus: Nur Audio" : "Host-Modus: Video + Audio", "ok");
+        // Im Audio-Only-Modus ergibt die Hochkant-Anzeige keinen Sinn.
+        if (audioOnly && portrait) setPortrait(false);
+        // Vorschau-Stream neu aufbauen, solange keine Aufnahme laeuft
+        if (stream && !isRecording) startPreview();
+      }
+    }
+
+    if (typeof s.debug_level === "number" && s.debug_level !== debugLevel) {
+      debugLevel = s.debug_level;
+      document.body.classList.toggle("debug", debugLevel > 0);
+      log("Host-Debug-Level: " + debugLevel, "ok");
+    }
+  }
+
+  // ---------- Hochkant-Anzeige (reine Anzeigeeinstellung, Feature 9) ----------
+  // Schaltet die Vorschau auf 9:16. Das Kamerabild ist meist physisch im
+  // Querformat (z.B. Kamera um 90 Grad gedreht montiert) -- wir drehen es per
+  // CSS aufrecht und skalieren so, dass es das Portrait-Fenster fuellt.
+  // WICHTIG: Es wird ausschliesslich die ANZEIGE veraendert. Der aufgenommene
+  // Stream und die hochgeladenen Chunks bleiben voellig unberuehrt.
+  function applyPortraitLayout() {
+    const v = $("preview");
+    if (!v) return;
+    const vuWrap = $("vuWrap");
+    const box = $("videoBox");
+
+    // Immer die VU-Hoehe koppeln, sobald Portrait aktiv ist (auch im Audio-only).
+    // Dadurch bleibt der Pegel im Portrait-Layout exakt so hoch wie die Videobox,
+    // selbst wenn das Video-Panel ausgeblendet ist.
+    if (portrait) {
+      const boxH = box ? box.clientHeight : 0;
+      const boxW = box ? box.clientWidth : 0;
+      let vuH = boxH;
+      if (!vuH) vuH = Math.round((boxW || 420) * 16 / 9);
+      if (vuWrap && vuH) vuWrap.style.setProperty("--vu-h", vuH + "px");
+    } else {
+      if (vuWrap) vuWrap.style.removeProperty("--vu-h");
+    }
+
+    if (!portrait || audioOnly) {
+      // Zuruecksetzen auf Standard-Querformat-Anzeige.
+      v.style.transform = "scaleX(-1)";
+      v.style.width = "";
+      v.style.height = "";
+      return;
+    }
+
+    const vw = v.videoWidth || 1280;
+    const vh = v.videoHeight || 720;
+    // Wir drehen das (querformatige) Bild um 90 Grad -> es steht hochkant.
+    // Danach so skalieren, dass die gedrehte Breite (= Originalhoehe) die
+    // Box-Hoehe fuellt. Spiegelung (scaleX(-1)) bleibt erhalten, damit sich
+    // der Gast wie im Spiegel sieht.
+    const boxH = box ? box.clientHeight : 0;
+    const boxW = box ? box.clientWidth : 0;
+    // Das gedrehte Bild hat Breite=vh, Hoehe=vw. Cover-Skalierung:
+    const scale = Math.max(boxW / vh, boxH / vw) || 1;
+    // Grunddrehung 90 Grad fuer Hochkant; optionale +180 Grad, falls die
+    // Kamera physisch in die andere Richtung gedreht montiert ist.
+    const rot = 90 + (flip180 ? 180 : 0);
+    v.style.width = vw + "px";
+    v.style.height = vh + "px";
+    v.style.transform =
+      `translate(-50%, -50%) rotate(${rot}deg) scale(${scale}) scaleX(-1)`;
+    v.style.transformOrigin = "center center";
+
+    // Pegelbalken an die tatsaechliche Hoehe der Videobox koppeln.
+    // Falls die Box noch keine Hoehe kennt (erster Layout-Tick), aus der
+    // Breite via 9:16 ableiten -- sonst stuende der Balken kurz ohne Hoehe da.
+    let vuH = boxH;
+    if (!vuH) vuH = Math.round((boxW || 300) * 16 / 9);
+    if (vuWrap && vuH) vuWrap.style.setProperty("--vu-h", vuH + "px");
+  }
+
+  function setPortrait(on) {
+    portrait = !!on;
+    document.body.classList.toggle("portrait", portrait);
+    const btn = $("portraitBtn");
+    if (btn) {
+      btn.classList.toggle("active", portrait);
+      btn.setAttribute("aria-pressed", portrait ? "true" : "false");
+      btn.textContent = portrait ? "Querformat-Ansicht" : "Hochkant-Ansicht";
+    }
+    // 180-Grad-Button nur im Hochkant-Modus anbieten.
+    const fbtn = $("flip180Btn");
+    if (fbtn) fbtn.style.display = portrait ? "" : "none";
+    if (!portrait && flip180) setFlip180(false);
+    applyPortraitLayout();
+    // Nach dem CSS-Reflow (aspect-ratio der Videobox) die echte Box-Hoehe
+    // messen und die Pegelbalken-Hoehe exakt nachziehen.
+    if (portrait) requestAnimationFrame(() => applyPortraitLayout());
+  }
+
+  function setFlip180(on) {
+    flip180 = !!on;
+    const fbtn = $("flip180Btn");
+    if (fbtn) {
+      fbtn.classList.toggle("active", flip180);
+      fbtn.setAttribute("aria-pressed", flip180 ? "true" : "false");
+    }
+    applyPortraitLayout();
+  }
+
+  // ---------- Countdown-Overlay ----------
+  // Grosser, formatfuellender 3-2-1-Countdown, danach kurz "● Aufnahme!".
+  // onDone() wird genau einmal aufgerufen, wenn der Countdown durchgelaufen ist.
+  let cdTimer = null;
+  function runCountdown(seconds, onDone) {
+    const ov = $("countdownOverlay");
+    const num = $("cdNum");
+    const lbl = $("cdLabel");
+    if (cdTimer) { clearInterval(cdTimer); cdTimer = null; }
+    countingDown = true;
+    let n = Math.max(1, Math.ceil(seconds));
+    lbl.textContent = "Aufnahme startet in…";
+    num.classList.remove("go");
+    num.textContent = n;
+    ov.classList.add("show");
+    const tick = () => {
+      num.classList.remove("pop"); void num.offsetWidth; num.classList.add("pop");
+    };
+    tick();
+    cdTimer = setInterval(() => {
+      n--;
+      if (n > 0) {
+        num.textContent = n;
+        tick();
+      } else {
+        clearInterval(cdTimer); cdTimer = null;
+        num.classList.add("go");
+        num.textContent = "● Aufnahme!";
+        lbl.textContent = "";
+        tick();
+        setTimeout(() => {
+          ov.classList.remove("show");
+        }, 800);
+        countingDown = false;
+        if (typeof onDone === "function") onDone();
+      }
+    }, 1000);
+  }
+  function cancelCountdown() {
+    if (cdTimer) { clearInterval(cdTimer); cdTimer = null; }
+    countingDown = false;
+    $("countdownOverlay").classList.remove("show");
+  }
+
+  // ---------- Devices ----------
+  // Sprint 3: Geraetelisten werden diff-basiert aktualisiert. Ein kompletter
+  // Rebuild der <select>-Elemente wuerde die Auswahl des Gastes verwerfen und
+  // (waehrend "devicechange" feuert) den Stream unnoetig neu binden.
+  function devicesSig(list) {
+    return list.map(d => `${d.deviceId}|${d.label || ''}`).join('~');
+  }
+
+  // Aktualisiert ein <select> nur, wenn sich die Geraeteliste wirklich geaendert
+  // hat. Gibt zurueck, ob die zuvor gewaehlte deviceId verschwunden ist.
+  function syncSelect(sel, list, fallbackLabel) {
+    if (!sel) return { changed: false, lost: false };
+    const sig = devicesSig(list);
+    if (sel.dataset.sig === sig) return { changed: false, lost: false };
+    sel.dataset.sig = sig;
+
+    const prev = sel.value;
+    sel.innerHTML = "";
+    list.forEach(d => sel.add(new Option(d.label || fallbackLabel, d.deviceId)));
+    const stillThere = list.some(d => d.deviceId === prev);
+    if (prev && stillThere) sel.value = prev;
+    return { changed: true, lost: !!prev && !stillThere };
+  }
+
+  async function listDevices() {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const cams = devs.filter(d => d.kind === "videoinput");
+    const mics = devs.filter(d => d.kind === "audioinput");
+    const spks = devs.filter(d => d.kind === "audiooutput");
+    const camSel = $("camSel"), micSel = $("micSel"), spkSel = $("spkSel");
+
+    syncSelect(camSel, cams, "Kamera");
+    const micRes = syncSelect(micSel, mics, "Mikrofon");
+
+    // Tonausgabe-Auswahl: nur sinnvoll, wenn der Browser setSinkId unterstuetzt
+    const canSink = typeof HTMLMediaElement !== "undefined" &&
+                    "setSinkId" in HTMLMediaElement.prototype;
+    if (canSink && spks.length) {
+      spkSel.disabled = false;
+      syncSelect(spkSel, spks, "Lautsprecher");
+    } else if (spkSel.dataset.sig !== "default") {
+      spkSel.dataset.sig = "default";
+      spkSel.innerHTML = "";
+      spkSel.add(new Option("Standard (Systemausgabe)", "default"));
+      spkSel.disabled = true;
+    }
+    return micRes;
+  }
+
+  // Reagiert auf ein-/ausgestoepselte Geraete (USB-Mikro, Interface, Headset).
+  // Der Browser feuert "devicechange"; Labels sind nur nach erteilter
+  // Permission gefuellt, daher registrieren wir den Listener erst nach init().
+  let deviceChangeTimer = null;
+  function watchDeviceChanges() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.addEventListener) return;
+    navigator.mediaDevices.addEventListener("devicechange", () => {
+      // Manche Browser feuern mehrfach kurz hintereinander -> entprellen.
+      clearTimeout(deviceChangeTimer);
+      deviceChangeTimer = setTimeout(onDeviceChange, 350);
+    });
+  }
+
+  async function onDeviceChange() {
+    if (previewRebuilding) return;   // mitten im Rebind -> naechster Tick
+    const before = currentMicDeviceId();
+    let res;
+    try {
+      res = await listDevices();
+    } catch (err) {
+      log(PodcastUX.format('ux.log_device_list_error',{error:PodcastUX.error(err)}),'err');
+      return;
+    }
+
+    // Zusätzlich zur Liste prüfen wir den tatsächlich laufenden Track.
+    // Ein Track kann tot sein, ohne dass sich die Liste geändert hat --
+    // und ein neues Gerät kann in der Liste stehen, ohne aktiv zu sein.
+    const track = activeAudioTrack();
+    const activeId = activeMicDeviceId();
+
+    if (stream && !track) {
+      // Aktives Mikrofon ist weggefallen.
+      await onMicDisappeared(currentMicLabel());
+      return;
+    }
+
+    if (res && res.lost) {
+      await onMicDisappeared(currentMicLabel());
+      return;
+    }
+
+    if (res && res.changed) {
+      log(PodcastUX.t('ux.log_device_list_ok'),'ok');
+      showMicToast("Geräteliste aktualisiert.", "ok");
+    }
+
+    // Kernfall dieses Milestones: Die Auswahl zeigt auf ein Gerät, das der
+    // Browser gar nicht liefert (z. B. frisch eingestecktes USB-Mikro, das
+    // in der Liste auftaucht, aber nie gebunden wurde). Dann explizit
+    // nachbinden statt darauf zu vertrauen, dass der Browser umschaltet.
+    const wanted = currentMicDeviceId();
+    if (stream && wanted && activeId && wanted !== activeId) {
+      log(PodcastUX.t('ux.log_mic_rebind'),'info');
+      await rebindMic(wanted, "Auswahl nicht aktiv");
+      return;
+    }
+
+    // Neu erschienenes Gerät, aber Auswahl unverändert und Stream läuft:
+    // nichts erzwingen -- der Gast bzw. der Host entscheidet. Wir melden nur.
+    if (res && res.changed && before === wanted) {
+      try { heartbeat(); } catch {}
+      return;
+    }
+
+    try { heartbeat(); } catch {}
+  }
+
+  // Liefert das aktuell ausgewaehlte Mikrofon-Label (aus dem aktiven Track,
+  // sonst aus dem <select>). Fallback "unbekannt", solange keine Permission.
+  function currentMicLabel() {
+    try {
+      const t = stream && stream.getAudioTracks && stream.getAudioTracks()[0];
+      if (t && t.label) return t.label;
+    } catch {}
+    const sel = $("micSel");
+    const txt = sel && sel.options[sel.selectedIndex] && sel.options[sel.selectedIndex].text;
+    return txt && txt !== "Mikrofon" ? txt : "unbekannt";
+  }
+
+  function currentSpeakerLabel() {
+    const sel = $("spkSel");
+    const txt = sel && sel.options[sel.selectedIndex] && sel.options[sel.selectedIndex].text;
+    return txt || "Standard";
+  }
+
+  // ---------- Aktives Mikrofon: Wahrheit ist der laufende Track ----------
+  // Die <select>-Auswahl ist nur ein Wunsch. Was wirklich aufgenommen wird,
+  // steht in den Settings des aktiven Audio-Tracks. Beide koennen nach einem
+  // Hotplug auseinanderlaufen -- genau das war der offene Hotplug-Fall.
+  let micAlert = null;          // { kind, text } fuer den Host-Heartbeat
+  let micLostDuringRec = false; // Geraet waehrend laufender Aufnahme verloren
+
+  function activeAudioTrack() {
+    try {
+      const t = stream && stream.getAudioTracks && stream.getAudioTracks()[0];
+      return (t && t.readyState === "live") ? t : null;
+    } catch { return null; }
+  }
+
+  function activeMicDeviceId() {
+    const t = activeAudioTrack();
+    if (!t) return "";
+    try { return (t.getSettings && t.getSettings().deviceId) || ""; } catch { return ""; }
+  }
+
+  function micLabelFor(deviceId) {
+    const sel = $("micSel");
+    if (!sel) return "";
+    const o = Array.from(sel.options).find(x => x.value === deviceId);
+    return (o && o.text) || "";
+  }
+
+  function setMicAlert(kind, text) {
+    micAlert = text ? { kind, text, ts: Date.now() } : null;
+  }
+
+  // ---------- Sprint 2: Host waehlt Gast-Mikrofon ----------
+  // Inventar + aktuelles Geraet werden aus dem <select id="micSel"> abgeleitet,
+  // das listDevices() nach der Permission befuellt.
+  function micInventory() {
+    const sel = $("micSel");
+    if (!sel) return [];
+    return Array.from(sel.options)
+      .filter(o => o.value)
+      .map(o => ({ deviceId: o.value, label: o.text || "Mikrofon" }));
+  }
+  function currentMicDeviceId() {
+    const sel = $("micSel");
+    return (sel && sel.value) || "";
+  }
+
+  // Letztes Wechsel-Ergebnis fuer den Host (wird einmalig im Heartbeat gemeldet
+  // und danach zurueckgesetzt, damit alte Meldungen nicht kleben bleiben).
+  let micLastResult = null;
+  let micSelfResult = null;
+  // ID eines aufgeschobenen Wechsels (waehrend laufender Aufnahme, Option A).
+  let deferredMicCmd = null;
+  let lastMicCmdId = "";      // Idempotenz fuer eindeutig adressierte Befehle
+
+  // Kleiner, unaufdringlicher Toast fuer den Gast.
+  function showMicToast(text, kind) {
+    let t = $("micToast");
+    if (!t) {
+      t = document.createElement("div");
+      t.id = "micToast";
+      t.style.cssText =
+        "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);" +
+        "max-width:88vw;padding:12px 18px;border-radius:10px;font-size:14px;" +
+        "font-weight:600;z-index:9999;box-shadow:0 6px 24px rgba(0,0,0,.35);" +
+        "opacity:0;transition:opacity .2s ease;pointer-events:none;";
+      document.body.appendChild(t);
+    }
+    const col = kind === "err" ? "#e5484d" : kind === "info" ? "#f59e0b" : "#30a46c";
+    t.style.background = "var(--panel)";
+    t.style.color = "var(--text)";
+    t.style.border = "1px solid " + col;
+    t.textContent = text;
+    // Fade in, dann nach 3.2s wieder aus.
+    requestAnimationFrame(() => { t.style.opacity = "1"; });
+    clearTimeout(t._hideTimer);
+    t._hideTimer = setTimeout(() => { t.style.opacity = "0"; }, 3200);
+  }
+
+  // Wendet einen konkreten Mic-Wechsel an: setzt das <select> und bindet den
+  // Stream neu (via startPreview). Meldet Ergebnis an den Host zurueck.
+  async function applyMicChange(deviceId, label, commandId = "") {
+    const sel = $("micSel");
+    if (!sel) return;
+    const has = Array.from(sel.options).some(o => o.value === deviceId);
+    if (!has) {
+      // Geraet nicht (mehr) vorhanden -> neu einlesen und erneut versuchen.
+      try { await listDevices(); } catch {}
+    }
+    const still = Array.from(sel.options).some(o => o.value === deviceId);
+    if (!still) {
+      micLastResult = { command_id: commandId, ok: false, error: "Gerät nicht gefunden", label: label || "" };
+      showMicToast("Mikrofon nicht gefunden — Wechsel abgebrochen.", "err");
+      heartbeat();
+      return;
+    }
+    sel.value = deviceId;
+    const shownLabel = (sel.options[sel.selectedIndex] && sel.options[sel.selectedIndex].text) || label || "Mikrofon";
+    try {
+      // Immer explizit über getUserMedia() an die deviceId binden -- auch wenn
+      // noch kein Stream läuft, sonst bliebe die Auswahl folgenlos.
+      const gotId = await rebindMic(deviceId, "Host-Wechsel");
+      if (gotId !== deviceId) {
+        // Erfolg nur bei exakt verifizierter deviceId. Eine leere ID ist keine
+        // Bestaetigung -- sonst koennte der Host erneut einen Wechsel anzeigen,
+        // obwohl der Browser weiterhin das Default-/alte Mikrofon nutzt.
+        const trackLabel = activeAudioTrack() && activeAudioTrack().label;
+        const gotLabel = micLabelFor(gotId) || trackLabel || "nicht verifizierbares Mikrofon";
+        micLastResult = { command_id: commandId, ok: false, error: `Aktives Gerät nicht bestätigt: „${gotLabel}“`, label: shownLabel };
+        showMicToast(`Wechsel nicht bestätigt — aktiv ist „${gotLabel}“.`, "err");
+        log(`Mic-Wechsel auf „${shownLabel}“ nicht bestätigt, aktiv: „${gotLabel}“.`, "err");
+        heartbeat();
+        return;
+      }
+      if (!activeAudioTrack()) throw new Error("kein aktiver Audio-Track");
+      micLastResult = { command_id: commandId, ok: true, label: shownLabel };
+      setMicAlert(null, "");
+      showMicToast("Mikrofon gewechselt auf: " + shownLabel, "ok");
+      log(PodcastUX.format('ux.log_host_mic',{device:shownLabel}),'ok');
+    } catch (err) {
+      micLastResult = { command_id: commandId, ok: false, error: (err && err.message) || "Fehler", label: shownLabel };
+      showMicToast("Mikrofon-Wechsel fehlgeschlagen.", "err");
+      log(PodcastUX.format('ux.log_mic_fail',{error:PodcastUX.error(err)}),'err');
+    }
+    heartbeat();   // Ergebnis sofort an den Host melden
+  }
+
+  // Verarbeitet ein gast-gezieltes set_mic-Kommando vom Server.
+  // Option A: waehrend laufender Aufnahme blocken und nach Stopp anwenden.
+  function handleMicCommand(mic) {
+    if (!mic || !mic.deviceId) return;
+    const commandId = String(mic.command_id || "");
+    if(!commandId || commandId===lastMicCmdId)return;
+    lastMicCmdId=commandId;
+    // Eine alte Bestaetigung darf niemals zusammen mit einem neuen Kommando
+    // gesendet werden. Sonst koennte sie serverseitig den neuen Befehl loeschen.
+    micLastResult = null;
+    micSelfResult = null;
+    try { heartbeat(); } catch {}
+
+    if (isRecording || countingDown) {
+      // Aufschieben bis nach dem Stopp (Option A).
+      deferredMicCmd = {
+        deviceId: mic.deviceId,
+        label: mic.label || "",
+        command_id: commandId,
+      };
+      showMicToast("Mikrofon-Wechsel wird nach dem Stopp angewendet.", "info");
+      log(PodcastUX.t('ux.log_mic_deferred'),'info');
+      return;
+    }
+    applyMicChange(mic.deviceId, mic.label || "", commandId);
+  }
+
+  // Wird gesetzt, solange ein Rebind laeuft -- verhindert, dass ein
+  // devicechange-Event mitten im Neuaufbau einen zweiten Rebind startet.
+  let previewRebuilding = false;
+  let previewGeneration = 0;
+
+  // Haengt an den Tracks des aktuellen Streams: meldet, wenn ein Geraet
+  // waehrend des Betriebs verschwindet (USB abgezogen, Interface aus).
+  function watchTrackEnd(s, generation) {
+    if (!s) return;
+    s.getTracks().forEach(t => {
+      t.addEventListener("ended", () => {
+        if (generation !== previewGeneration) return;   // alter Stream, ignorieren
+        if (t.kind === "audio") onMicDisappeared(t.label || currentMicLabel());
+        else {studioEvent("camera_lost");if(isRecording){storageFault=true;stopRecording();}guestCall?.report("source_changed");}
+      }, { once: true });
+    });
+  }
+
+  async function startPreview(requestedMicId = "") {
+    const generation=++previewGeneration;previewRebuilding=true;
+    try {
+      const p=captureProfile||{};
+      const candidate=await mediaOwner.configure({mic:requestedMicId||$("micSel").value,camera:$("camSel").value,
+        video:!audioOnly,sampleRate:AUDIO_SAMPLE_RATE,channels:p.channels||1,
+        width:p.width||1920,height:p.height||1080,fps:p.fps||30});
+      stream=candidate;
+      $("preview").srcObject=(!audioOnly)?stream:null;
+      document.body.classList.toggle('audio-only',audioOnly);
+      watchTrackEnd(stream,generation);startVuMeter(stream);
+      if(isRecording&&pcmCtx)await rebindRecordingSource();
+      renderReadyChecks();return stream.getAudioTracks()[0].getSettings().deviceId||'';
+    } finally {previewRebuilding=false;}
+  }
+
+
+  // Hängt den laufenden PCM-Aufnahmegraphen auf den aktuellen Stream um,
+  // ohne die Session oder den Chunk-Zähler zu unterbrechen.
+  async function rebindRecordingSource() {
+    if (!pcmCtx || !pcmNode) return;                 // Video-Pfad oder nicht aktiv
+    const tracks = stream ? stream.getAudioTracks() : [];
+    if (!tracks.length) return;
+    try { pcmSourceNode && pcmSourceNode.disconnect(); } catch {}
+    if (pcmCtx.state === "suspended") { try { await pcmCtx.resume(); } catch {} }
+    pcmSourceNode = pcmCtx.createMediaStreamSource(new MediaStream([tracks[0]]));
+    pcmSourceNode.connect(pcmNode);
+    log(PodcastUX.format('ux.log_mic_active',{device:currentMicLabel()}),'ok');
+  }
+
+  // Zentrale Stelle für einen expliziten Gerätewechsel: setzt die Auswahl und
+  // bindet den Stream über getUserMedia() neu an genau diese deviceId.
+  async function rebindMic(deviceId, reason) {
+    const sel = $("micSel");
+    if (sel && deviceId) sel.value = deviceId;
+    log(`Mikrofon wird neu gebunden (${reason || "Wechsel"}): ${micLabelFor(deviceId) || deviceId}`, "info");
+    // Die angeforderte ID direkt uebergeben und das Ergebnis des lokalen,
+    // atomar aktivierten Streams verwenden. Nicht spaeter erneut aus einer
+    // moeglicherweise bereits veraenderten globalen Variable lesen.
+    const gotId = await startPreview(deviceId);
+    try { heartbeat(); } catch {}
+    return gotId;
+  }
+
+  // Ein Mikrofon ist im Betrieb verschwunden (Track "ended" oder aus der Liste).
+  async function onMicDisappeared(lostLabel) {
+    micSelfResult={state:'pending',label:lostLabel||PodcastUX.t('ux.mic_choose'),error:''};
+    const wasRecording = isRecording;
+    if (wasRecording) micLostDuringRec = true;
+
+    let mics = [];
+    try {
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      mics = devs.filter(d => d.kind === "audioinput" && d.deviceId);
+    } catch {}
+    try { await listDevices(); } catch {}
+
+    if (!mics.length) {
+      const text = wasRecording
+        ? "Mikrofon getrennt. Die Aufnahme läuft weiter, nimmt aber keinen Ton mehr auf. Gerät wieder anschließen."
+        : "Kein Mikrofon mehr verfügbar. Gerät anschließen und erneut auswählen.";
+      micSelfResult={state:'error',label:nextLabel,error:PodcastUX.error(err)};
+      setMicAlert("err", text);
+      showMicToast(text, "err");
+      log(text, "err");
+      setStatus(wasRecording ? "🔴 Aufnahme läuft — kein Mikrofonsignal!" : "Kein Mikrofon verfügbar.");
+      stopVuMeter();
+      try { heartbeat(); } catch {}
+      return;
+    }
+
+    const next = mics[0];
+    const nextLabel = next.label || "Mikrofon";
+    try {
+      await rebindMic(next.deviceId, "Gerät getrennt");
+      const ok = activeMicDeviceId() === next.deviceId || !!activeAudioTrack();
+      if (ok) {
+        micSelfResult={state:'success',label:nextLabel,error:''};
+        const text = wasRecording
+          ? `„${lostLabel || "Mikrofon"}“ getrennt. Aufnahme läuft weiter über „${nextLabel}“.`
+          : `„${lostLabel || "Mikrofon"}“ getrennt. Jetzt aktiv: „${nextLabel}“.`;
+        setMicAlert("warn", text);
+        showMicToast(text, "info");
+        log(text, "info");
+        if (wasRecording) setStatus("🔴 Aufnahme läuft… (Mikrofon gewechselt)");
+      } else {
+        throw new Error("kein aktiver Audio-Track");
+      }
+    } catch (err) {
+      const text = `Mikrofon getrennt und Ersatzgerät „${nextLabel}“ ließ sich nicht aktivieren.`;
+      micSelfResult={state:'error',label:nextLabel,error:PodcastUX.error(err)};
+      setMicAlert("err", text);
+      showMicToast(text, "err");
+      log(text + " " + ((err && err.message) || ""), "err");
+    }
+    try { heartbeat(); } catch {}
+  }
+
+  // ---------- VU-Meter (Web Audio API) ----------
+  let audioCtx = null;
+  let pcmWorkletPromise = null;
+  let pcmCtxShared = false;
+  let vuSource = null;
+  let vuAnalyser = null;
+  let vuRaf = 0;
+  let vuPeakHold = -Infinity;
+  let vuPeakHoldTs = 0;
+  let vuDisplayNorm = 0;         // geglaetteter Anzeigewert (0..1) mit Decay
+  let vuLastTs = 0;              // Zeitstempel des letzten Frames (fuer dt)
+  // Release-Zeitkonstante des Abfalls in Sekunden. Groesser = langsamerer,
+  // ruhigerer Abfall.
+  // Deutlich verlaengert, damit der Pegel gut ablesbar bleibt.
+  const VU_RELEASE_TAU = 2.2;
+  let currentRms = 0;            // letzter RMS-Wert (0..1) fuer den Host-Heartbeat
+  let currentPeak = 0;           // letzter Sample-Peak (0..1) fuer den Host
+
+  // ---------- Verbesserte RMS-Messung ----------
+  // Frueher war der RMS der Mittelwert EINES Analyser-Blocks (~21 ms bei 48 kHz).
+  // Das schwankt bei Sprache stark und macht die Host-Anzeige nervoes. Wir
+  // mitteln die Energie jetzt ueber ein gleitendes 300-ms-Fenster: der Wert
+  // entspricht damit dem, was ein Mensch als Lautheit wahrnimmt, und bleibt
+  // ueber Sprechpausen hinweg stabil.
+  const RMS_WINDOW_MS = 300;
+  let rmsWindow = [];            // [{ t, energy }] -- Energie = rms^2
+  let rmsWindowEnergy = 0;       // laufende Summe (energy * dt)
+  let rmsWindowSpan = 0;         // aufsummierte Zeit im Fenster (ms)
+
+  function pushRmsSample(rms, tMs, dtMs) {
+    const energy = rms * rms;
+    rmsWindow.push({ t: tMs, e: energy, dt: dtMs });
+    rmsWindowEnergy += energy * dtMs;
+    rmsWindowSpan   += dtMs;
+    while (rmsWindow.length && (tMs - rmsWindow[0].t) > RMS_WINDOW_MS) {
+      const old = rmsWindow.shift();
+      rmsWindowEnergy -= old.e * old.dt;
+      rmsWindowSpan   -= old.dt;
+    }
+    if (rmsWindowSpan <= 0) return rms;
+    // Numerische Drift abfangen (lange Laufzeiten summieren Rundungsfehler).
+    if (rmsWindowEnergy < 0) rmsWindowEnergy = 0;
+    return Math.sqrt(rmsWindowEnergy / rmsWindowSpan);
+  }
+
+  function resetRmsWindow() {
+    rmsWindow = []; rmsWindowEnergy = 0; rmsWindowSpan = 0;
+  }
+
+  // ---------- Clipping-Erkennung ----------
+  // Ein einzelnes Sample nahe Vollaussteuerung ist noch kein Clipping -- das
+  // erzeugt nur Fehlalarme. Erst wenn mindestens clip_min_samples AUFEINANDER-
+  // FOLGENDE Samples ueber der Schwelle liegen, ist die Wellenform wirklich
+  // abgeschnitten. Wir zaehlen die laengste solche Kette pro Analyse-Block.
+  let clipThresholdDbfs = -1.0;   // vom Server (Admin-Einstellung)
+  let clipMinSamples    = 3;
+  let clipActive        = false;  // aktuell im Clipping-Zustand
+  let clipRunStart      = 0;      // Beginn der laufenden Clipping-Phase (ms)
+  let clipLastReportTs  = 0;      // Drossel fuer Meldungen an den Host
+  let clipLastPeakDbfs  = -120;
+  let clipLastSamples   = 0;
+  let clipTailSamples   = 0;      // Kette laeuft ueber Blockgrenzen hinweg weiter
+  const CLIP_REPORT_MIN_MS = 1500;  // hoechstens alle 1,5 s ein Ereignis melden
+  const CLIP_RELEASE_MS    = 2000;  // so lange bleibt die Warnung stehen
+
+  function clipThresholdAmp() {
+    return Math.pow(10, clipThresholdDbfs / 20);
+  }
+
+  function setClipBanner(show, text) {
+    const el = $("clipBanner");
+    if (!el) return;
+    el.classList.toggle("show", !!show);
+    if (show && text) {
+      const t = $("clipBannerText");
+      if (t) t.textContent = text;
+    }
+  }
+
+  function stopVuMeter() {
+    if (vuRaf) cancelAnimationFrame(vuRaf);
+    vuRaf = 0;
+    // Pegel aktiv auf Null ziehen: sonst behaelt der Host den letzten Wert.
+    currentRms = 0; currentPeak = 0;
+    try { vuSource && vuSource.disconnect(); } catch {}
+    vuSource = null;
+    vuAnalyser = null;
+  }
+
+  function preloadPcmWorklet() {
+    if (!pcmWorkletPromise) {
+      const ctx=audioCtx;
+      pcmWorkletPromise=ctx.audioWorklet.addModule(PCM_WORKLET_URL).catch(error=>{
+        pcmWorkletPromise=null;
+        throw new Error('AudioWorklet.addModule '+PCM_WORKLET_URL+': '+(error.name||'Error')+' — '+PodcastUX.error(error));
+      });
+    }
+    return pcmWorkletPromise;
+  }
+
+  function startVuMeter(srcStream) {
+    stopVuMeter();
+    const audioTracks = srcStream.getAudioTracks();
+    if (!audioTracks.length) { log(PodcastUX.t('ux.log_no_track'),'err'); return; }
+    try {
+      if(audioCtx&&audioCtx.sampleRate!==AUDIO_SAMPLE_RATE&&!isRecording){audioCtx.close().catch(()=>{});audioCtx=null;pcmWorkletPromise=null;}
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)({sampleRate:AUDIO_SAMPLE_RATE});
+      // Warm the same-origin worklet while preview is already activated by the
+      // guest's deliberate join action, not after the synchronized countdown.
+      if(captureProfile?.audio_quality==='lossless')preloadPcmWorklet().catch(error=>log('AudioWorklet-Vorbereitung fehlgeschlagen: '+error.message,'err'));
+      // Manche Browser starten den AudioContext erst nach User-Geste "suspended".
+      // Da das VU-Meter erst nach dem Klick auf "Weiter" startet, ist eine Geste
+      // gegeben -> resume() reaktiviert den Context zuverlaessig.
+      if (audioCtx.state === "suspended") { audioCtx.resume().catch(() => {}); }
+
+      const ms = new MediaStream([audioTracks[0]]);
+      vuSource = audioCtx.createMediaStreamSource(ms);
+      vuAnalyser = audioCtx.createAnalyser();
+      vuAnalyser.fftSize = 1024;
+      // Leichtes Smoothing im Analyser, aber die eigentliche Ballistik
+      // (schneller Attack + langsamer Release) passiert unten explizit.
+      // Zu niedrige Werte koennen in manchen Browsern zu instabilem Verhalten fuehren.
+      vuAnalyser.smoothingTimeConstant = 0.15;
+      vuSource.connect(vuAnalyser);
+
+      const buf = new Float32Array(vuAnalyser.fftSize);
+      const fill = $("vuFill");
+      const peakEl = $("vuPeak");
+      vuDisplayNorm = 0; vuLastTs = 0;   // Decay-Zustand zuruecksetzen
+      resetRmsWindow();
+      clipTailSamples = 0;
+
+      const loop = () => {
+        vuAnalyser.getFloatTimeDomainData(buf);
+        const clipAmp = clipThresholdAmp();
+        let sumSq = 0;
+        let peak = 0;
+        let run = clipTailSamples;     // laufende Kette aus dem Vorblock
+        let longestRun = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const v = buf[i];
+          sumSq += v * v;
+          const a = Math.abs(v);
+          if (a > peak) peak = a;
+          if (a >= clipAmp) {
+            run++;
+            if (run > longestRun) longestRun = run;
+          } else {
+            run = 0;
+          }
+        }
+        clipTailSamples = run;         // Kette darf ueber den Block hinauslaufen
+        const blockRms = Math.sqrt(sumSq / buf.length);
+
+        // Zeitbasis fuer Fenster und Ballistik.
+        const nowMs = performance.now();
+        const blockMs = vuLastTs ? Math.min(100, nowMs - vuLastTs) : 16;
+
+        // Gleitendes 300-ms-Fenster statt Einzelblock -- ruhiger und naeher
+        // an der wahrgenommenen Lautheit.
+        currentRms  = pushRmsSample(blockRms, nowMs, blockMs);
+        currentPeak = peak;          // Peak bleibt block-genau (Transienten!)
+
+        handleClipDetection(longestRun, peak, nowMs);
+
+        const rms = currentRms;
+        // Auf 0..1 mappen (−60 dB .. 0 dB)
+        const db = 20 * Math.log10(rms || 1e-7);
+        const norm = Math.max(0, Math.min(1, (db + 60) / 60));
+
+        // Asymmetrischer Decay (Ballistik wie ein echtes VU-Meter):
+        //  - Lautere Werte schlagen SOFORT durch (attack = 1).
+        //  - Der Abfall ist deutlich langsamer, damit der Pegel nicht zappelt
+        //    und man den Wert in Ruhe ablesen kann (release).
+        const now = performance.now();
+        const dt = vuLastTs ? Math.min(0.1, (now - vuLastTs) / 1000) : 0.016;
+        vuLastTs = now;
+        if (norm >= vuDisplayNorm) {
+          vuDisplayNorm = norm;                     // attack: sofort
+        } else {
+          // release: exponentieller Abfall mit Zeitkonstante VU_RELEASE_TAU (s)
+          const k = Math.exp(-dt / VU_RELEASE_TAU);
+          vuDisplayNorm = norm + (vuDisplayNorm - norm) * k;
+        }
+        const shownNorm = vuDisplayNorm;
+
+        // Im Hochkant-Modus waechst der Balken vertikal (Hoehe von unten nach
+        // oben), sonst horizontal (Breite). So orientiert sich die Pegelanzeige
+        // an der Hoehe des Hochkant-Videos.
+        // Im Portrait-Layout ist der Balken vertikal (egal ob Audio-only oder Video).
+        // Im Querformat bleibt er horizontal.
+        if (portrait) {
+          fill.style.width = "100%";
+          fill.style.height = (shownNorm * 100).toFixed(1) + "%";
+        } else {
+          fill.style.height = "100%";
+          fill.style.width = (shownNorm * 100).toFixed(1) + "%";
+        }
+
+        // Farbe je nach Pegel umschalten:
+        //   < 50%  gruen (ok)
+        //   50-90% gelb  (warn)
+        //   > 90%  rot   (clip = zu laut)
+        fill.classList.remove("warn", "clip");
+        if (shownNorm >= 0.90) fill.classList.add("clip");
+        else if (shownNorm >= 0.50) fill.classList.add("warn");
+
+        // Peak-Hold (1.5s)
+        const peakDb = 20 * Math.log10(peak || 1e-7);
+        if (peakDb > vuPeakHold || now - vuPeakHoldTs > 1500) {
+          vuPeakHold = peakDb;
+          vuPeakHoldTs = now;
+        }
+        const shown = vuPeakHold <= -60 ? "−∞ dB" : vuPeakHold.toFixed(1) + " dB";
+        peakEl.textContent = shown;
+        peakEl.classList.toggle("clip", vuPeakHold > -1);
+
+        vuRaf = requestAnimationFrame(loop);
+      };
+      loop();
+    } catch (err) {
+      log("VU-Meter konnte nicht starten: " + err.message, "err");
+    }
+  }
+
+  // Wertet die laengste Ueberschreitungs-Kette eines Blocks aus und meldet
+  // echtes Clipping an den Host (gedrosselt, damit ein lauter Lacher nicht
+  // dutzende Ereignisse erzeugt).
+  function handleClipDetection(longestRun, peak, nowMs) {
+    const peakDbfs = 20 * Math.log10(peak || 1e-7);
+    const isClipping = longestRun >= clipMinSamples;
+
+    if (isClipping) {
+      if (!clipActive) {
+        clipActive = true;
+        clipRunStart = nowMs;
+      }
+      if (peakDbfs > clipLastPeakDbfs) clipLastPeakDbfs = peakDbfs;
+      clipLastSamples = Math.max(clipLastSamples, longestRun);
+      setClipBanner(true,
+        `Spitze bei ${peakDbfs.toFixed(1)} dBFS. Sprich etwas leiser oder ` +
+        `verringere die Eingangsverstärkung.`);
+
+      if (nowMs - clipLastReportTs > CLIP_REPORT_MIN_MS) {
+        clipLastReportTs = nowMs;
+        reportClip(clipLastPeakDbfs, clipLastSamples,
+                   Math.round(nowMs - clipRunStart));
+        log(`Clipping erkannt: ${clipLastPeakDbfs.toFixed(1)} dBFS ` +
+            `(${clipLastSamples} Samples am Anschlag)`, "err");
+        clipLastPeakDbfs = -120;
+        clipLastSamples = 0;
+      }
+    } else if (clipActive && nowMs - clipRunStart > CLIP_RELEASE_MS) {
+      // Signal ist wieder sauber: Warnung abbauen und den Host entwarnen.
+      clipActive = false;
+      clipLastPeakDbfs = -120;
+      clipLastSamples = 0;
+      setClipBanner(false);
+      if (ws && wsConnected && ws.readyState === 1) {
+        try { ws.send(JSON.stringify({ type: "clip_clear" })); } catch {}
+      }
+    }
+  }
+
+  function reportClip(peakDbfs, samples, durationMs) {
+    if (!(ws && wsConnected && ws.readyState === 1)) return;
+    try {
+      ws.send(JSON.stringify({
+        type: "clip",
+        // Clip-Ereignisse gehoeren zur laufenden Aufnahme-Session; ohne sie
+        // kann der Admin sie spaeter keiner Aufnahme zuordnen.
+        session: pendingSessionId || sessionId || "",
+        peak_dbfs: +peakDbfs.toFixed(2),
+        samples: samples,
+        duration_ms: durationMs
+      }));
+    } catch {}
+  }
+
+  // ---------- Berechtigungen + Bereitschaft ----------
+  // Der Host darf erst starten, wenn Mikrofon (und im Videomodus die Kamera)
+  // freigegeben sind UND das gewaehlte Geraet wirklich Signal liefert.
+  let permState = { microphone: "unknown", camera: "unknown" };
+  let declaredReady = false;
+  let requireGuestReady = false;
+
+  async function refreshPermissions() {
+    if (!navigator.permissions || !navigator.permissions.query) {
+      // Safari kennt die Permissions-API fuer Kamera/Mikrofon nicht. Wir leiten
+      // den Zustand dann aus dem tatsaechlich aktiven Track ab.
+      permState.microphone = activeAudioTrack() ? "granted" : "unknown";
+      permState.camera = audioOnly ? "unknown"
+                       : (stream && stream.getVideoTracks().length ? "granted" : "unknown");
+      return permState;
+    }
+    for (const name of ["microphone", "camera"]) {
+      try {
+        const st = await navigator.permissions.query({ name });
+        permState[name] = st.state;      // granted | denied | prompt
+        if (!st._psBound) {
+          st._psBound = true;
+          st.onchange = () => { permState[name] = st.state; renderReadyChecks(); };
+        }
+      } catch { /* Name nicht unterstuetzt -> unknown lassen */ }
+    }
+    return permState;
+  }
+
+  function activeCamTrack() {
+    if (!stream) return null;
+    const t = stream.getVideoTracks()[0];
+    return (t && t.readyState === "live") ? t : null;
+  }
+
+  // Einzelpruefungen fuer die Anzeige und fuer das lokale Start-Gate.
+  function readyChecks() {
+    const micTrack = activeAudioTrack();
+    const selMic = (($("micSel") && $("micSel").value) || "");
+    const gotMic = activeMicDeviceId();
+    const list = [];
+
+    list.push({
+      key: "mic_permission",
+      ok: permState.microphone !== "denied",
+      label: permState.microphone === "denied"
+        ? "Mikrofon ist im Browser blockiert — Freigabe in den Seiteneinstellungen erteilen."
+        : "Mikrofon ist freigegeben."
+    });
+    list.push({
+      key: "mic_signal",
+      ok: !!micTrack,
+      label: micTrack
+        ? `Mikrofon aktiv: ${currentMicLabel()}`
+        : "Kein aktives Mikrofon — Gerät auswählen und Vorschau starten."
+    });
+    list.push({
+      key: "device_match",
+      ok: !(selMic && gotMic && selMic !== gotMic),
+      label: (selMic && gotMic && selMic !== gotMic)
+        ? `Es ist ein anderes Gerät aktiv als ausgewählt: ${micLabelFor(gotMic) || gotMic}`
+        : "Ausgewähltes und aktives Gerät stimmen überein."
+    });
+    if (!audioOnly) {
+      const cam = activeCamTrack();
+      list.push({
+        key: "camera",
+        ok: permState.camera !== "denied" && !!cam,
+        label: permState.camera === "denied"
+          ? "Kamera ist im Browser blockiert — der Host nimmt Video auf."
+          : cam ? `Kamera aktiv: ${cam.label || "Kamera"}`
+                : "Keine aktive Kamera — Gerät auswählen und Vorschau starten."
+      });
+    }
+    return list;
+  }
+
+  function techReady() {
+    return readyChecks().every(c => c.ok);
+  }
+
+  const lastReadyChecks = new Map();
+  function renderReadyChecks() {
+    const checks = readyChecks();
+    // Diagnostics go to Host/Admin logs only, including when confirmation is off.
+    for (const c of checks) {
+      const sig = `${c.ok ? 1 : 0}:${c.label}`;
+      if (lastReadyChecks.get(c.key) !== sig) {
+        lastReadyChecks.set(c.key, sig);
+        log(`[readiness:${c.key}] ${c.label}`, c.ok ? "ok" : "err", false);
+      }
+    }
+    for (const key of lastReadyChecks.keys()) {
+      if (!checks.some(c => c.key === key)) lastReadyChecks.delete(key);
+    }
+    const ok = checks.every(c => c.ok);
+    if ((!ok || !requireGuestReady) && declaredReady) setDeclaredReady(false);
+    const panel = $("readyPanel");
+    const show = requireGuestReady && !isRecording;
+    if (panel) {
+      panel.hidden = !show;
+      panel.classList.toggle("show", show);
+    }
+    const btn = $("readyBtn");
+    if (!btn) return;
+    btn.hidden = !show;
+    btn.disabled = !show || !ok;
+    btn.classList.toggle("is-ready", declaredReady && ok);
+    btn.setAttribute("aria-pressed", String(!!(declaredReady && ok)));
+    const text = declaredReady && ok ? "Bereit ✔" : "Ich bin bereit";
+    btn.textContent = window.OpenPodcastI18n?.s(text) || text;
+    const hint = $("readyHint");
+    if (hint) {
+      const message = !ok
+        ? "Mikrofon und ggf. Kamera freigeben und ein Gerät auswählen."
+        : declaredReady
+          ? "Der Host sieht dich als bereit."
+          : "Der Host startet erst, wenn du dich bereit meldest.";
+      hint.textContent = window.OpenPodcastI18n?.s(message) || message;
+    }
+  }
+
+  function setDeclaredReady(v) {
+    const next = !!v && requireGuestReady && techReady();
+    if (next === declaredReady) return;
+    declaredReady = next;
+    if (ws && wsConnected && ws.readyState === 1) {
+      try { ws.send(JSON.stringify({ type: "ready", ready: declaredReady })); } catch {}
+    }
+    log(declaredReady ? "Bereit gemeldet." : "Bereit-Meldung zurückgenommen.", "ok");
+    renderReadyChecks();
+  }
+
+  // ---------- Browser-Kompatibilitaets-Check ----------
+  function checkBrowserCompat() {
+    // Neuer Weg: rohe PCM-Aufnahme via Web Audio / AudioWorklet.
+    // Das funktioniert in Chrome, Edge, Firefox UND Safari/iOS (>= 14.5).
+    // Wir blocken daher nur noch Browser, denen die noetigen Bausteine fehlen.
+    const hasUserMedia = !!(navigator.mediaDevices &&
+                            navigator.mediaDevices.getUserMedia);
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const hasAudioWorklet = !!(AC && AC.prototype && "audioWorklet" in AC.prototype);
+
+    if (!hasUserMedia || !AC || !hasAudioWorklet) {
+      document.body.innerHTML = `
+        <div style="max-width:560px;margin:80px auto;padding:32px;
+                    background:var(--panel);border:1px solid #e5484d;border-radius:12px;
+                    color:var(--text);font-family:Inter,system-ui,sans-serif;line-height:1.55;">
+          <h1 style="margin-top:0;color:#e5484d;">Browser nicht unterstützt</h1>
+          <p>Dein Browser unterstützt die benötigte Audio-Aufnahme (Web Audio API)
+          nicht. Bitte öffne den Link in einer aktuellen Version von
+          <b>Chrome</b>, <b>Edge</b>, <b>Firefox</b> oder <b>Safari</b>.</p>
+        </div>`;
+      return false;
+    }
+    return true;
+  }
+
+  if (!checkBrowserCompat()) return;
+
+  // ---------- IndexedDB-Persistenz fuer Chunks ----------
+  const DB_NAME = "podcast-recorder";
+  const DB_VERSION = 2;
+  const STORE = "chunks";
+  let db = null;
+
+  function openDb() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const d = req.result;
+        if (!d.objectStoreNames.contains('manifests')) d.createObjectStore('manifests', {keyPath:'sessionKey'});
+        if (!d.objectStoreNames.contains(STORE)) {
+          const os = d.createObjectStore(STORE, { keyPath: "key" });
+          os.createIndex("bySession", "sessionKey", { unique: false });
+          os.createIndex("byCreatedAt", "createdAt", { unique: false });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  function tx(mode) { return db.transaction(STORE, mode).objectStore(STORE); }
+  function dbPut(record) {
+    return new Promise((res, rej) => {
+      const transaction=db.transaction(STORE,'readwrite');
+      transaction.objectStore(STORE).put(record);
+      transaction.oncomplete=()=>res();
+      transaction.onerror=transaction.onabort=()=>rej(transaction.error || new Error('Speicherung abgebrochen'));
+    });
+  }
+  async function dbMarkUploaded(item) {
+    const rec=await dbGet(item.key);if(!rec)throw new Error('Lokaler Chunk fehlt');
+    rec.uploaded=true;rec.uploadedAt=Date.now();await dbPut(rec);
+  }
+
+
+  function dbGet(key) {
+    return new Promise((res, rej) => {
+      const r = tx("readonly").get(key);
+      r.onsuccess = () => res(r.result || null); r.onerror = () => rej(r.error);
+    });
+  }
+  function dbDelete(key) {
+    return new Promise((res, rej) => {
+      const r = tx("readwrite").delete(key);
+      r.onsuccess = () => res(); r.onerror = () => rej(r.error);
+    });
+  }
+  function dbGetAll() {
+    return new Promise((res,rej)=>{
+      const rows=[], transaction=db.transaction(STORE,'readonly');
+      const cursor=transaction.objectStore(STORE).openCursor();
+      cursor.onsuccess=()=>{const c=cursor.result;if(c){const {blob,...meta}=c.value;rows.push(meta);c.continue();}};
+      transaction.oncomplete=()=>res(rows);transaction.onerror=()=>rej(transaction.error);
+    });
+  }
+  function manifestOp(method, value) {
+    return new Promise((resolve,reject)=>{
+      const transaction=db.transaction('manifests',method==='get'||method==='getAll'?'readonly':'readwrite');
+      const req=transaction.objectStore('manifests')[method](value);
+      transaction.oncomplete=()=>resolve(req.result);
+      transaction.onerror=transaction.onabort=()=>reject(transaction.error||new Error('Manifest nicht gespeichert'));
+    });
+  }
+  async function persistChunk(blob, ext, logical = "audio") {
+    if (!blob || !blob.size || !trackManifest) return;
+    const m=trackManifest, idx=m.nextIndices[logical]++;
+    chunkIndex++;
+    pendingChunkEnqueues++;
+    const job=persistChain.then(async()=>{
+      if (storageFault) throw new Error('Lokaler Speicher ausgefallen');
+      const key=chunkKey(m.room,m.guest,m.sessionId,idx,logical), sha=await sha256(blob);
+      const rec={key,sessionKey:m.sessionKey,room:m.room,guest:m.guest,sessionId:m.sessionId,logical,idx,blob,size:blob.size,ext,sha,createdAt:Date.now(),uploaded:false};
+      // Chunk + manifest count commit in ONE transaction; request success is not durability.
+      await new Promise((resolve,reject)=>{
+        const transaction=db.transaction([STORE,'manifests'],'readwrite');
+        transaction.objectStore(STORE).put(rec);
+        transaction.objectStore('manifests').put({...m,count:m.count+1,counts:{...m.counts,[logical]:idx+1},localBytes:m.localBytes+blob.size});
+        transaction.oncomplete=resolve;transaction.onerror=transaction.onabort=()=>reject(transaction.error||new Error('IndexedDB commit fehlgeschlagen'));
+      });
+      m.count++;m.counts[logical]=idx+1;m.localBytes+=blob.size;recBytes=m.localBytes;
+      if($('chunkCount'))$('chunkCount').textContent=m.count;
+      if($('recSize'))$('recSize').textContent=fmtMB(recBytes);
+      uploadQueue.push({key,idx,size:blob.size,room:m.room,guest:m.guest,sessionId:m.sessionId,logical,ext,sha});
+      runUploader();
+    }).catch(async error=>{
+      storageFault=true;m.interrupted=true;studioEvent('local_storage_failure');
+      log('Aufnahme angehalten: '+error.message+'. Bereits gespeicherte Chunks bleiben erhalten. Nicht gespeicherte Daten können fehlen.','err');
+      setStatus('Speicherfehler — Aufnahme unvollständig. Host informieren.');
+      if(isRecording)stopRecording();
+    }).finally(()=>pendingChunkEnqueues--);
+    persistChain=job;
+    return job;
+  }
+  function updateManifest(key,fn){return new Promise((resolve,reject)=>{const t=db.transaction('manifests','readwrite'),store=t.objectStore('manifests'),r=store.get(key);r.onsuccess=()=>{if(r.result)store.put(fn(r.result));};t.oncomplete=resolve;t.onerror=t.onabort=()=>reject(t.error);});}
+  async function ensureRemoteMetadata(m) {
+    if(m.remoteMeta) return;
+    await studioFetch(`${SERVER}/meta/${m.room}/${m.guest}/${m.sessionId}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(m.meta)});
+    await updateManifest(m.sessionKey, current=>({...current,remoteMeta:true}));
+    if(trackManifest?.sessionKey===m.sessionKey)trackManifest.remoteMeta=true;
+  }
+  async function prepareManifest(sampleRate,channels,streams) {
+    if(await manifestOp('get',sessionKeyOf(room,guest,sessionId))) throw new Error('Diese Session wurde bereits lokal aufgenommen. Für eine neue Aufnahme muss der Host eine neue Session starten.');
+    const m={sessionKey:sessionKeyOf(room,guest,sessionId),room,guest,sessionId,owner:await tokenFingerprint(),
+      counts:Object.fromEntries(Object.keys(streams).map(k=>[k,0])),nextIndices:Object.fromEntries(Object.keys(streams).map(k=>[k,0])),
+      count:0,localBytes:0,uploadedBytes:0,closed:false,finalized:false,interrupted:false,createdAt:Date.now(),
+      meta:{display_name:displayName,streams,sample_rate:sampleRate,channels,consent:consentGranted,started_at:Math.round(Date.now()+serverOffset),
+        diagnostics_consent:diagnosticsConsent,browser:diagnosticsConsent?navigator.userAgent:'not collected',os:diagnosticsConsent?(navigator.userAgentData?.platform||navigator.platform):'not collected'}};
+    await manifestOp('put',m);trackManifest=m;
+    studioEvents=[];uploadRetries=0;storageFault=false;
+    clearTimeout(maxDurationTimer);
+    maxDurationTimer=setTimeout(()=>{studioEvent('maximum_duration');stopRecording();},Math.min(captureProfile.max_duration_s,studioPolicy.max_duration_s)*1000);
+  }
+  const loggedQualityReports = new Set();
+  function logQualityReport(m) {
+    if(!m.report)return;
+    const key=m.sessionKey+':'+m.report.validated_at;
+    if(loggedQualityReports.has(key))return;
+    loggedQualityReports.add(key);
+    const label=PodcastUX.format('quality_context',{room:m.room,guest:m.guest,session:m.sessionId});
+    for(const text of PodcastUX.qualityMessages(m.report)){
+      const message=label+' '+text;
+      // The console transport stores 400 characters per entry: do not silently truncate details.
+      for(let i=0;i<message.length;i+=390)log(message.slice(i,i+390),'warn');
+      console.warn(message);
+    }
+  }
+  async function finalizeManifest(m) {
+    if(!m.closed || m.finalized || !m.count) return;
+    await ensureRemoteMetadata(m);
+    const records=(await dbGetAll()).filter(r=>r.sessionKey===m.sessionKey);
+    if(records.length!==m.count || records.some(r=>!r.uploaded))return;
+    const result=await studioFetch(`${SERVER}/finish/${m.room}/${m.guest}/${m.sessionId}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expected_chunks:m.count,expected_streams:m.counts,interrupted:!!m.interrupted})});
+    if(!result.finalized || !result.report?.files?.['full.wav']?.sha256) throw new Error('Server-Finalisierung nicht bestätigt');
+    const confirmed={...m,finalized:true,report:result.report};
+    await manifestOp('put',confirmed);Object.assign(m,confirmed);
+    // Server acknowledgement, not the later local cleanup, settles every status view.
+    syncRecordingCompletion(m);
+    logQualityReport(m);
+    await dbDeleteBySession(m.sessionKey);
+    const statusKey=['complete','complete_with_warnings','incomplete'].includes(result.report.status)?'quality_status_'+result.report.status:'quality_status_unknown';
+    log(PodcastUX.format('quality_finalized',{status:PodcastUX.t(statusKey)}),result.report.status==='complete'?'ok':'warn');
+  }
+  function hasUnfinishedRecording() {
+    return !!(isRecording || recordingStarting || recordingStopTask || pendingChunkEnqueues > 0 ||
+      uploadQueue.length > 0 || uploaderRunning ||
+      (trackManifest && !trackManifest.finalized && (trackManifest.count || !trackManifest.closed)));
+  }
+  function updateRecordingWarning() {
+    const banner=$('warnBanner'),pending=hasUnfinishedRecording();
+    if(banner) {
+      banner.textContent=PodcastUX.t(isRecording?'upload_warning_recording':'upload_warning_pending');
+      banner.classList.toggle('pending',pending&&!isRecording);
+      banner.classList.toggle('show',pending);
+    }
+    if(!pending)releaseWakeLock();
+  }
+  function syncRecordingCompletion(m=trackManifest) {
+    // Late results from an older take must never overwrite a new take/countdown/error.
+    if(!m?.finalized || !m.closed || !m.report?.files?.['full.wav']?.sha256 ||
+       m.sessionKey!==trackManifest?.sessionKey || isRecording || recordingStarting ||
+       countingDown || pendingSessionId || recordingError)return false;
+    trackManifest=m;
+    const key=['complete','complete_with_warnings','incomplete'].includes(m.report.status)
+      ?'quality_status_'+m.report.status:'quality_status_unknown';
+    const text=PodcastUX.format('quality_server_status',{status:PodcastUX.t(key)})+
+      (storageFault?' '+PodcastUX.t('upload_capture_incomplete'):'');
+    setStatus(text);
+    const safety=$('recordingSafety');if(safety){safety.hidden=false;safety.textContent=text;}
+    updateRecordingWarning();
+    return true;
+  }
+  let finalizerTask=null;
+  function finishPending() {
+    // Every caller awaits the same in-flight finalization instead of an early return.
+    if(finalizerTask)return finalizerTask;
+    if(!db || uploaderRunning || isRecording || recordingStarting || !navigator.onLine)return Promise.resolve();
+    finalizerTask=(async()=>{
+      const owner=await tokenFingerprint();
+      for(const m of await manifestOp('getAll')) {
+        if(m.owner!==owner || !m.closed)continue;
+        try {
+          if(!m.finalized)await finalizeManifest(m);
+          if(syncRecordingCompletion(m))sendHeartbeat();
+        } catch(e){log('Finalisierung ausstehend; lokale Daten bleiben erhalten: '+e.message,'err');}
+      }
+    })().catch(e=>{log('Finalisierung ausstehend; lokale Daten bleiben erhalten: '+e.message,'err');})
+      .finally(()=>{finalizerTask=null;});
+    return finalizerTask;
+  }
+  async function monitorStorage() {
+    if(!db)return;
+    if(isRecording && Date.now()-lastMonitorTick>15000)studioEvent('sleep_or_timer_interruption');
+    lastMonitorTick=Date.now();
+    if(!trackManifest)return;
+    const monitoredKey=trackManifest.sessionKey;
+    const rows=(await dbGetAll()).filter(r=>r.sessionKey===monitoredKey);
+    const local=rows.reduce((s,r)=>s+r.size,0),uploaded=rows.filter(r=>r.uploaded).reduce((s,r)=>s+r.size,0);
+    const backlog=local-uploaded;
+    const effectiveRate=uploadBudget.capBytes?Math.min(uploadRate,uploadBudget.capBytes):uploadRate;
+    const eta=!uploadBudget.pausedReason&&!uploadBudget.recovering&&effectiveRate>0?Math.ceil(backlog/effectiveRate):null;
+    const m=await manifestOp('get',monitoredKey);
+    if(trackManifest?.sessionKey!==monitoredKey || recordingStarting || countingDown || pendingSessionId)return;
+    const completed=syncRecordingCompletion(m);
+    updateRecordingWarning();
+    const state=storageFault?'data_loss_possible':m?.finalized?'finalized':!navigator.onLine?'recoverable_offline':isRecording?'recording':backlog?'uploading':'finalizing';
+    const uploadState=PodcastUX.format('upload_state_'+uploadBudget.state,{rate:uploadBudget.config.upload_kbps});
+    const text=m?.finalized ? PodcastUX.format('quality_server_status',{status:PodcastUX.t(['complete','complete_with_warnings','incomplete'].includes(m.report.status)?'quality_status_'+m.report.status:'quality_status_unknown')}) : PodcastUX.format('upload_progress',{
+      recording:isRecording?PodcastUX.t('upload_recording_active')+' · ':'',policy:uploadState,
+      local:fmtMB(local),uploaded:fmtMB(uploaded),backlog:fmtMB(backlog),retries:uploadRetries,
+      rate:uploadBudget.rateKbps===null?PodcastUX.t('quality_unavailable'):uploadBudget.rateKbps.toLocaleString(window.OpenPodcastI18n?.locale||'en',{maximumFractionDigits:0})+' kbit/s',
+      eta:eta===null?PodcastUX.t('quality_unavailable'):eta+' s'});
+    const el=$('recordingSafety');if(el&&!completed){el.hidden=false;el.textContent=text;}
+    if(navigator.onLine && m?.remoteMeta) {
+      studioFetch(`${SERVER}/api/studio/telemetry/${m.room}/${m.guest}/${m.sessionId}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({local_bytes:local,uploaded_bytes:uploaded,backlog_bytes:backlog,retry_count:uploadRetries,eta_s:eta,state,events:studioEvents,peak_dbfs:20*Math.log10(currentPeak||1e-7),clip_count:studioEvents.filter(e=>e.type==='clipping').length})}).catch(()=>{});
+    }
+  }
+  async function dbDeleteBySession(sessionKey) {
+    const manifest=await manifestOp('get',sessionKey);if(!manifest?.finalized)throw new Error('Keine Server-Finalisierungsbestätigung');
+    return new Promise((resolve,reject)=>{const t=db.transaction(STORE,'readwrite'),r=t.objectStore(STORE).index('bySession').openCursor(IDBKeyRange.only(sessionKey));r.onsuccess=()=>{const c=r.result;if(c){c.delete();c.continue();}};t.oncomplete=resolve;t.onerror=t.onabort=()=>reject(t.error);});
+  }
+
+
+  async function requestPersistence() {
+    if (navigator.storage && navigator.storage.persist) {
+      try {
+        const granted = await navigator.storage.persist();
+        log(granted
+          ? "Persistenter Speicher gewährt — Chunks überleben Crash"
+          : "Persistenter Speicher NICHT gewährt — Browser könnte Daten räumen",
+          granted ? "ok" : "err");
+      } catch {}
+    }
+    if (navigator.storage && navigator.storage.estimate) {
+      try {
+        const est = await navigator.storage.estimate();
+        const freeMb = ((est.quota - est.usage) / 1024 / 1024).toFixed(0);
+        log(`Verfügbarer lokaler Speicher: ~${freeMb} MB`);
+      } catch {}
+    }
+  }
+
+  function chunkKey(r, g, s, idx, logical='main') { return `${r}/${g}/${s}/${logical==='main'?'':logical+'/'}${String(idx).padStart(6, "0")}`; }
+  function sessionKeyOf(r, g, s) { return `${r}/${g}/${s}`; }
+
+  async function gcOldChunks() {
+    for(const m of await manifestOp('getAll'))if(m.finalized)await dbDeleteBySession(m.sessionKey);
+  }
+  async function recoverPendingUploads() {
+    const owner=await tokenFingerprint(),records=await dbGetAll();
+    for(const m of await manifestOp('getAll')){
+      if(m.owner!==owner||m.finalized)continue;
+      if(!m.closed){m.closed=true;m.interrupted=true;await manifestOp('put',m);}
+      // Revalidate server receipts after a restart; acknowledged bytes can be lost in bad server backups.
+      let received=new Map();
+      try {const r=await studioFetch(`${SERVER}/api/studio/manifest/${m.room}/${m.guest}/${m.sessionId}`);received=new Map(r.chunks.map(c=>[(c.logical||'main')+':'+c.idx,c.sha]));}catch{}
+      for(const r of records.filter(r=>r.sessionKey===m.sessionKey).sort((a,b)=>a.idx-b.idx)){
+        const full=await dbGet(r.key);
+        full.uploaded=received.get((r.logical||'main')+':'+r.idx)===r.sha;await dbPut(full);
+        if(!full.uploaded)uploadQueue.push(full);
+      }
+      log('Recovery: gespeicherte Chunks bleiben erhalten. Unterbrochene Aufnahme wird als unvollständig gekennzeichnet.','info');
+    }
+    runUploader();finishPending();
+  }
+
+
+  // ---------- Wake Lock ----------
+  let wakeLock = null;
+  async function acquireWakeLock() {
+    if (!("wakeLock" in navigator)) {
+      log(PodcastUX.t('ux.log_wake_unavailable'),'err');
+      return;
+    }
+    try {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => { log(PodcastUX.t('ux.log_wake_released')); });
+      log(PodcastUX.t('ux.log_wake_active'),'ok');
+    } catch (err) {
+      log("Wake Lock fehlgeschlagen: " + err.message, "err");
+    }
+  }
+  async function releaseWakeLock() {
+    if (wakeLock) { try { await wakeLock.release(); } catch {} wakeLock = null; }
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && isRecording && !wakeLock) {
+      acquireWakeLock();
+    }
+  });
+
+  // ---------- PCM-Aufnahme via Web Audio (Safari/iOS-kompatibel) ----------
+  // Statt MediaRecorder (WebM/MP4-Container) greifen wir den Mikrofon-Stream
+  // direkt als rohe Int16-PCM-Samples ab. Diese werden in ~CHUNK_MS-Bloecke
+  // gepuffert und als .pcm hochgeladen. Der Server baut daraus ein WAV.
+  let pcmCtx = null;          // AudioContext fuer die Aufnahme
+  let pcmNode = null;         // AudioWorkletNode
+  let pcmSourceNode = null;   // MediaStreamSource
+  let pcmSilent = null;       // stiller Sink (haelt den Graphen am Laufen)
+  let pcmSampleRate = AUDIO_SAMPLE_RATE;
+  let pcmChannels = 1;
+  let pcmBuffer = [];         // gesammelte Int16-Arrays fuer den aktuellen Chunk
+  let pcmBufferedSamples = 0; // Anzahl Frames im aktuellen Chunk
+  let pendingChunkEnqueues = 0; // noch nicht in die Upload-Queue übernommene Chunks
+  let pcmAccepting = false, pcmStopResolve = null;
+  let mediaLogical = "media";
+  let pcmFlushTimer = null;    // intervall fuer PCM-chunk flush, null before first start
+  let scheduledStop = null;      // absoluter Stop-Termin aus dem Host-Befehl
+  let scheduledStopAt = 0;
+  function floatToInt16(float32) {
+    const out = new Int16Array(float32.length);
+    for (let i = 0; i < float32.length; i++) {
+      let s = Math.max(-1, Math.min(1, float32[i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
+    return out;
+  }
+
+  // Sammelt Int16-Samples und schiebt fertige Chunks in die Upload-Queue.
+  function pcmCollect(int16) {
+    if (!pcmAccepting || !int16.length) return;
+    pcmBuffer.push(int16);
+    pcmBufferedSamples += int16.length;
+    // Nach Sample-Anzahl schneiden, nicht nach dem ungenauen Browser-Timer.
+    // So bleibt ein Chunk auch bei Timer-Verzoegerungen genau CHUNK_MS lang.
+    pcmFlush(false);
+  }
+
+  function pcmFlush(force) {
+    const targetSamples = Math.round(pcmSampleRate * (CHUNK_MS / 1000)) * pcmChannels;
+    while (pcmBufferedSamples >= targetSamples || (force && pcmBufferedSamples > 0)) {
+      const count = Math.min(targetSamples, pcmBufferedSamples);
+      const merged = new Int16Array(count);
+      let offset = 0;
+      let consumed = 0;
+      while (offset < count) {
+        const block = pcmBuffer[consumed];
+        const take = Math.min(block.length, count - offset);
+        merged.set(block.subarray(0, take), offset);
+        offset += take;
+        if (take === block.length) consumed++;
+        else pcmBuffer[consumed] = block.subarray(take);
+      }
+      pcmBuffer = pcmBuffer.slice(consumed);
+      pcmBufferedSamples -= count;
+      enqueuePcmChunk(new Blob([merged.buffer], { type: "application/octet-stream" }));
+    }
+  }
+
+  async function enqueuePcmChunk(blob) {
+    if (!blob || blob.size === 0) return;
+    await persistChunk(blob, "pcm", "audio");
+  }
+
+  // Feature 9: Video-/Media-Chunks (WebM bzw. Safari-Unterstützung) in dieselbe
+  // Upload-Queue einreihen -- mit eigener Endung, damit der Server sie als
+  // Video erkennt und daraus WAV + H.264-MP4 erzeugt.
+  async function enqueueMediaChunk(blob, ext) {
+    if (!blob || blob.size === 0) return;
+    await persistChunk(blob, ext, mediaLogical);
+  }
+
+  // Load from the application origin, not a blob: URL rejected by strict CSPs.
+  const PCM_WORKLET_URL = '/recording/pcm-worklet.js';
+
+  function assertCaptureActive(generation) {
+    if (generation !== captureGeneration) {
+      const error = new Error('Aufnahmestart durch Stopp abgebrochen');
+      error.name = 'RecordingCancelled';
+      throw error;
+    }
+  }
+  async function captureStep(stage, operation, timeoutMs = 15000) {
+    let timer;
+    try {
+      return await Promise.race([Promise.resolve().then(operation), new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error(stage + ': Zeitlimit beim Vorbereiten der Aufnahme erreicht');
+          error.name = 'RecordingSetupTimeout';
+          reject(error);
+        }, timeoutMs);
+      })]);
+    } catch (error) {
+      // Keep the actual browser exception; AbortError need not be a network timeout.
+      throw new Error(stage + ': ' + (error.name || 'Error') + ' — ' + PodcastUX.error(error));
+    } finally { clearTimeout(timer); }
+  }
+
+  async function _doStartRecording() {
+    if(recordingStarting||recordingStopTask||isRecording||!pendingSessionId)return;
+    const generation = ++captureGeneration;
+    recordingStarting=true;recordingError='';
+    recordingStartTask = (async () => {
+      try {
+        if(!consentGranted||!db)throw new Error('Einwilligung oder lokaler Speicher fehlt');
+        await startCapture(generation);
+      } catch(e) {
+        isRecording=false;uploadBudget.setRecording(false);
+        clearTimeout(maxDurationTimer);clearInterval(durationTimer);clearInterval(pcmFlushTimer);
+        if (generation === captureGeneration) {
+          recordingError=PodcastUX.error(e);
+          log('Aufnahmestart blockiert: '+recordingError,'err');
+          setStatus('Aufnahmestart fehlgeschlagen. Call bleibt verbunden.');
+          setDeclaredReady(false);
+        }
+        pcmAccepting=false;
+        try { if(recorder?.state!=='inactive')recorder?.stop(); } catch {}
+        for(const node of [pcmSourceNode,pcmNode,pcmSilent]){try{node?.disconnect();}catch{}}
+        try { await mediaOwner.releaseRecording(); } catch {}
+        try { if(pcmCtx&&pcmCtx!==audioCtx&&pcmCtx.state!=='closed')await pcmCtx.close(); } catch {}
+        pcmCtx=null;pcmCtxShared=false;pcmSourceNode=pcmNode=pcmSilent=null;recorder=null;recordingOutput=null;
+        try{await persistChain;}catch{}
+        if(trackManifest?.sessionId===sessionId){
+          trackManifest.closed=true;trackManifest.interrupted=true;
+          try{await manifestOp('put',trackManifest);}catch{}
+          if(!trackManifest.count)trackManifest=null;
+        }
+      } finally { recordingStarting=false;recordingStartTask=null;sendHeartbeat(); }
+    })();
+    sendHeartbeat();
+    return recordingStartTask;
+  }
+  async function startCapture(generation) {
+    if (!stream) throw new Error('Keine Medienquelle');
+    const audioTracks = stream.getAudioTracks();
+    if (!audioTracks.length || audioTracks[0].readyState !== 'live') throw new Error('Kein aktiver Audio-Track verfügbar');
+
+    // Recording session identity is always supplied by the server.
+    if (!pendingSessionId) throw new Error("Keine neue Session vom Host");
+    sessionId = pendingSessionId;
+    if(await manifestOp("get",sessionKeyOf(room,guest,sessionId))) throw new Error("Diese Session ist bereits lokal vorhanden. Recovery statt neuer Aufnahme.");
+    pendingSessionId = null;
+    const sInfo = $("sessionInfo");
+    if (sInfo && guest) sInfo.textContent =
+      `Raum: ${room} · Gast: ${displayName} (${guest}) · Session: ${sessionId}`;
+
+    chunkIndex = 0; recBytes = 0; upBytes = 0;
+    pcmBuffer = []; pcmBufferedSamples = 0;
+    const cc = $("chunkCount"); if (cc) cc.textContent = "0";
+    const rs = $("recSize"); if (rs) rs.textContent = "0 MB";
+    const us = $("upSize"); if (us) us.textContent = "0 MB";
+
+    assertCaptureActive(generation);
+    const lossless=captureProfile.audio_quality==='lossless';
+    const streams={};
+    if(lossless){
+      await preparePcmRecording(audioTracks,generation);
+      streams.audio={ext:'pcm',mime:'audio/pcm',requested:'pcm_s16le',fallback:false};
+    }
+    if(!lossless||captureProfile.video){
+      if(captureProfile.video&&!stream.getVideoTracks().length)throw new Error('ux.camera_required');
+      recordingOutput=await mediaOwner.recordingStream({...captureProfile,audioContext:audioCtx});
+      assertCaptureActive(generation);
+      // Never pass an audio track to the lossless+video recorder.
+      const mediaStream=captureProfile.video&&lossless?new MediaStream(recordingOutput.getVideoTracks()):recordingOutput;
+      const chosen=PodcastFormats.create(captureProfile,mediaStream);
+      recorder=chosen.recorder;mediaExt=chosen.spec.ext;mediaLogical=chosen.logical;
+      streams[mediaLogical]=chosen.spec;
+      recorder.ondataavailable=e=>{
+        if(!e.data?.size)return;
+        // Some browsers attach codecs only to the first blob; reject container changes.
+        let validContainer=true;
+        try{validContainer=!e.data.type||PodcastFormats.extension(e.data.type)===mediaExt;}catch{validContainer=false;}
+        if(!validContainer){
+          storageFault=true;studioEvent('media_recorder_failed');stopRecording();return;
+        }
+        enqueueMediaChunk(e.data,mediaExt);
+      };
+      recorder.onerror=()=>{storageFault=true;studioEvent('media_recorder_failed');stopRecording();};
+    }
+    await prepareManifest(AUDIO_SAMPLE_RATE,captureProfile.channels,streams);
+    assertCaptureActive(generation);
+    const startedAt=Math.round(Date.now()+serverOffset);
+    trackManifest.meta.started_at=startedAt;
+    for(const spec of Object.values(streams))spec.started_at=startedAt;
+    // Persist the shared start epoch before any chunk commit/upload can run.
+    const snapshot=structuredClone(trackManifest);
+    persistChain=persistChain.then(()=>manifestOp('put',snapshot));
+    persistChain.catch(()=>{storageFault=true;studioEvent('local_storage_failure');if(isRecording)stopRecording();});
+    if(recorder)recorder.start(CHUNK_MS);
+    if(lossless){pcmAccepting=true;pcmNode.port.postMessage({type:'start'});}
+    isRecording=true;uploadBudget.setRecording(true);micLostDuringRec=false;startTs=Date.now();
+    clearInterval(pcmFlushTimer);
+    if(lossless)pcmFlushTimer=setInterval(()=>pcmFlush(false),CHUNK_MS);
+    startCaptureClock();setStatus(PodcastUX.t('profile_recording_active'));
+    log(PodcastUX.format('profile_capture_format',{format:Object.entries(streams).map(([key,v])=>key+': '+v.mime).join(' / ')}),'ok');
+  }
+
+  async function preparePcmRecording(audioTracks,generation) {
+    const AC=window.AudioContext||window.webkitAudioContext;
+    pcmCtx=audioCtx||new AC({sampleRate:AUDIO_SAMPLE_RATE});pcmCtxShared=pcmCtx===audioCtx;
+    pcmSourceNode=pcmCtx.createMediaStreamSource(new MediaStream([audioTracks[0]]));
+    if(pcmCtx.state==='suspended')await captureStep('AudioContext.resume',()=>pcmCtx.resume());
+    assertCaptureActive(generation);
+    if(pcmCtx.state!=='running')throw new Error('ux.audio_worklet_required');
+    pcmSampleRate=pcmCtx.sampleRate;pcmChannels=captureProfile.channels||1;
+    if(pcmSampleRate!==AUDIO_SAMPLE_RATE)throw new Error('ux.unsupported_sample_rate');
+    if(!pcmCtx.audioWorklet)throw new Error('ux.audio_worklet_required');
+    await captureStep('AudioWorklet.addModule',()=>pcmCtxShared?preloadPcmWorklet():pcmCtx.audioWorklet.addModule(PCM_WORKLET_URL));
+    assertCaptureActive(generation);
+    pcmNode=new AudioWorkletNode(pcmCtx,'pcm-tap',{processorOptions:{channels:pcmChannels,gated:true}});
+    pcmNode.port.onmessage=e=>{
+      if(e.data?.type==='stopped'){pcmAccepting=false;pcmStopResolve?.();pcmStopResolve=null;return;}
+      if(pcmAccepting&&e.data instanceof Float32Array)pcmCollect(floatToInt16(e.data));
+    };
+    pcmNode.onprocessorerror=()=>{storageFault=true;studioEvent('audio_worklet_failed');stopRecording();};
+    pcmSourceNode.connect(pcmNode);pcmSilent=pcmCtx.createGain();pcmSilent.gain.value=0;
+    pcmNode.connect(pcmSilent);pcmSilent.connect(pcmCtx.destination);
+  }
+
+  function startCaptureClock() {
+    durationTimer=setInterval(()=>{
+      const t=fmtTime(Date.now()-startTs);$('duration').textContent=t;
+      const dbg=$('durationDbg');if(dbg)dbg.textContent=t;
+    },500);
+    updateRecordingWarning();acquireWakeLock();
+  }
+
+  function stopRecording() {
+    if(recordingStopTask)return recordingStopTask;
+    ++captureGeneration; // A setup still awaiting resume/addModule must not start later.
+    if(scheduledStart){clearTimeout(scheduledStart);scheduledStart=null;}
+    if(scheduledStop){clearTimeout(scheduledStop);scheduledStop=null;}
+    scheduledStopAt=0;pendingSessionId=null;cancelCountdown();
+    setDeclaredReady(false);renderReadyChecks();
+    recordingStopTask=stopCapture().catch(error=>{
+      recordingError=PodcastUX.error(error);
+      log('Aufnahmeabschluss fehlgeschlagen: '+recordingError,'err');
+      setStatus('Aufnahme beendet; Abschluss fehlgeschlagen. Lokale Daten bleiben erhalten.');
+    }).finally(()=>{uploadBudget.setRecording(false);recordingStopTask=null;updateRecordingWarning();sendHeartbeat();});
+    sendHeartbeat();
+    return recordingStopTask;
+  }
+
+  async function stopCapture() {
+    if(recordingStartTask)await recordingStartTask;
+    if(!isRecording) {
+      if(recordingError) {
+        setStatus('⏹ Aufnahme beendet — Start fehlgeschlagen. Fehlende Spuren wurden nicht aufgenommen.');
+      } else if(!trackManifest?.count) {
+        setStatus('⏹ Aufnahme beendet. Es wurde keine Aufnahme gestartet.');
+      } else {
+        if(!syncRecordingCompletion())setStatus(PodcastUX.t('upload_finalization_pending'));
+      }
+      if(!trackManifest?.count||trackManifest.finalized) {
+        $('warnBanner').classList.remove('show');releaseWakeLock();
+      }
+      return;
+    }
+    isRecording = false;
+    updateRecordingWarning();
+    clearTimeout(maxDurationTimer);
+    clearInterval(durationTimer);
+
+    // Drain the PCM message port at the same stop boundary as MediaRecorder.
+    let pcmStopped=Promise.resolve();
+    if(pcmNode&&pcmAccepting){
+      pcmStopped=captureStep('PCM.stop',()=>new Promise(resolve=>{pcmStopResolve=resolve;pcmNode.port.postMessage({type:'stop'});}),10000)
+        .catch(()=>{storageFault=true;studioEvent('audio_worklet_failed');});
+    }
+    // Video-Pfad (MediaRecorder): sauber stoppen. ondataavailable bleibt bis
+    // zum letzten Chunk aktiv; erst danach finalisieren wir die Session.
+    if (recorder) {
+      const stoppedRecorder = recorder;
+      try {
+        if (stoppedRecorder.state !== "inactive") {
+          try { stoppedRecorder.requestData(); } catch {}
+          const stopped = new Promise((resolve,reject) => {
+            const previous = stoppedRecorder.onstop;
+            stoppedRecorder.onstop = () => { try { if (previous) previous(); } catch {} resolve(); };
+            try { stoppedRecorder.stop(); } catch(error) { reject(error); }
+          });
+          await captureStep('MediaRecorder.stop',()=>stopped,10000);
+        }
+      } catch (err) {
+        storageFault=true;studioEvent('media_recorder_stop_failed');
+        log("MediaRecorder-Stop-Fehler: " + err.message, "err");
+      }
+      // Handler erst nach onstop entfernen: der letzte ondataavailable-Event
+      // darf noch in enqueueMediaChunk() laufen.
+      recorder = null;
+      stoppedRecorder.ondataavailable = null;
+      stoppedRecorder.onerror = null;
+    }
+
+    // Audio-Pfad (PCM): Graph abbauen + letzten Chunk ausschreiben.
+    await pcmStopped;pcmAccepting=false;pcmStopResolve=null;
+    clearInterval(pcmFlushTimer); pcmFlushTimer = null;
+    try { pcmSourceNode && pcmSourceNode.disconnect(); } catch {}
+    try { pcmNode && pcmNode.disconnect(); } catch {}
+    try { pcmSilent && pcmSilent.disconnect(); } catch {}
+    if (pcmNode) { try { pcmNode.port && (pcmNode.port.onmessage = null); } catch {} pcmNode.onaudioprocess = null; }
+    pcmSourceNode = pcmNode = pcmSilent = null;
+    try { if (pcmCtx && pcmCtx!==audioCtx && pcmCtx.state !== "closed") await pcmCtx.close(); } catch {}
+    pcmCtx = null;pcmCtxShared=false;
+    pcmFlush(true);
+    try { await persistChain; } finally { uploadBudget.setRecording(false); } // Final media event and manifest count committed before sealing.
+    await mediaOwner.releaseRecording();recordingOutput=null;
+
+    if (trackManifest) {
+      trackManifest.closed = true;
+      trackManifest.interrupted = !!(micLostDuringRec || storageFault);
+      await manifestOp('put', trackManifest);
+    }
+    if(!trackManifest?.count) {
+      trackManifest=null;
+      setStatus('⏹ Aufnahme beendet. Es wurden keine Audiodaten erfasst.');
+      $('warnBanner').classList.remove('show');releaseWakeLock();
+      return;
+    }
+    setStatus(PodcastUX.t('upload_locally_finished')+' '+PodcastUX.format('upload_state_'+uploadBudget.state,{rate:uploadBudget.config.upload_kbps}));
+    log(PodcastUX.t('ux.log_recording_stopped'));
+    const stoppedKey=trackManifest.sessionKey;
+    (async () => {
+      while (pendingChunkEnqueues > 0 || uploadQueue.length > 0 || uploaderRunning) {
+        if(trackManifest?.sessionKey!==stoppedKey || isRecording || recordingStarting)return;
+        await new Promise(r => setTimeout(r, 200));
+      }
+      try {
+        await finishPending();
+        if(trackManifest?.sessionKey!==stoppedKey || isRecording || recordingStarting || countingDown || pendingSessionId)return;
+        if(!syncRecordingCompletion())setStatus(PodcastUX.t('upload_finalization_pending'));
+        updateRecordingWarning();
+      } catch (err) { log("Finalisierung ausstehend: " + err.message, "err"); }
+      if (micLostDuringRec) {
+        log(PodcastUX.t('ux.log_mic_recording_lost'),'err');
+        showMicToast("Mikrofon war während der Aufnahme getrennt — bitte prüfen.", "err");
+      }
+      if (deferredMicCmd) {
+        const d = deferredMicCmd; deferredMicCmd = null;
+        try { await applyMicChange(d.deviceId, d.label, d.command_id || ""); } catch {}
+      }
+    })();
+    // Vorschau-Stream bleibt aktiv -- der Gast sieht/hoert sich weiter (VU laeuft weiter).
+  }
+
+  // ---------- Uploader (sequentiell, Backoff + Online-Erkennung) ----------
+  const MIN_BACKOFF = 1000;
+  const MAX_BACKOFF = 30_000;
+  let backoff = MIN_BACKOFF;
+  let wakeUploader = null;
+
+  function sleepInterruptible(ms) {
+    return new Promise(resolve => {
+      const t = setTimeout(() => { wakeUploader = null; resolve(); }, ms);
+      wakeUploader = () => { clearTimeout(t); wakeUploader = null; resolve(); };
+    });
+  }
+
+  async function healthProbe() {
+    try {
+      const res = await fetch(`${SERVER}/health`, { method: "HEAD", cache: "no-store" });
+      return res.ok;
+    } catch {
+      return true;
+    }
+  }
+
+  function updateConnectionStatus() {
+    updateRecordingWarning();
+    if(syncRecordingCompletion())return;
+    if (!navigator.onLine) {
+      setStatus(`🔴 Offline — warte auf Verbindung… (Queue: ${uploadQueue.length})`);
+    } else if (uploadQueue.length && uploadBudget.pausedReason) {
+      setStatus((isRecording?PodcastUX.t('upload_recording_active')+' · ':'')+PodcastUX.format('upload_state_'+uploadBudget.state,{rate:uploadBudget.config.upload_kbps}));
+    } else if (uploadQueue.length > 3) {
+      setStatus(`🟡 Verbindung schwach — ${uploadQueue.length} Chunks im Rückstand`);
+    } else if (isRecording) {
+      setStatus("🟢 Aufnahme läuft · Upload synchron");
+    }
+  }
+
+  window.addEventListener("online", () => {
+    log("Browser meldet: wieder online", "ok");
+    updateConnectionStatus();
+    if (wakeUploader) wakeUploader();
+  });
+  window.addEventListener("offline", () => {
+    log("Browser meldet: offline — Uploads pausieren", "err");
+    updateConnectionStatus();
+  });
+
+  async function runUploader() {
+    if (uploaderRunning) return;
+    uploaderRunning = true;
+    while (uploadQueue.length > 0) {
+      if (!navigator.onLine) {
+        updateConnectionStatus();
+        await sleepInterruptible(60_000);
+        continue;
+      }
+
+      const item = uploadQueue[0];
+      if (!item.blob) {
+        try {
+          const rec = await dbGet(item.key);
+          if (!rec) {
+            log(`Chunk ${item.idx} fehlt in DB — übersprungen`, "err");
+            uploadQueue.shift();
+            continue;
+          }
+          item.blob = rec.blob;
+        } catch (err) {
+          log(`DB-Lese-Fehler: ${err.message}`, "err");
+          await sleepInterruptible(backoff);
+          backoff = Math.min(backoff * 2, MAX_BACKOFF);
+          continue;
+        }
+      }
+      const ok = await uploadChunk(item);
+
+      if(ok===null){await sleepInterruptible(250);continue;}
+      if (ok) {
+        try { await dbMarkUploaded(item); } catch(e) {
+          log("Lokale Upload-Quittung konnte nicht gespeichert werden; Daten bleiben erhalten", "err");
+          await sleepInterruptible(2000);continue;
+        }
+        uploadQueue.shift();
+        upBytes += (item.size || item.blob.size);
+        const us = $("upSize"); if (us) us.textContent = fmtMB(upBytes);
+        const ql = $("queueLen"); if (ql) ql.textContent = uploadQueue.length;
+        backoff = MIN_BACKOFF;
+        updateConnectionStatus();
+        finishPending();
+      } else {
+        log(`Chunk ${item.idx} fehlgeschlagen — neuer Versuch in ${(backoff/1000).toFixed(0)}s`, "err");
+        setStatus(`⚠ Upload-Fehler — neuer Versuch in ${(backoff/1000).toFixed(0)}s (Queue: ${uploadQueue.length})`);
+        await sleepInterruptible(backoff);
+        backoff = Math.min(backoff * 2, MAX_BACKOFF);
+        if (navigator.onLine) {
+          const alive = await healthProbe();
+          if (!alive) {
+            log("Server antwortet auf /health nicht — weiterer Backoff", "err");
+            continue;
+          }
+        }
+      }
+    }
+    uploaderRunning = false;
+    updateConnectionStatus();
+    finishPending();
+  }
+
+  async function uploadChunk(item) {
+    if(!navigator.onLine)return false;
+    let timer,start=null;
+    try {
+      const m=await manifestOp('get',sessionKeyOf(item.room,item.guest,item.sessionId));
+      if(!m)throw new Error('Upload-Manifest fehlt');
+      await uploadBudget.wait();await ensureRemoteMetadata(m);
+      const rec=await dbGet(item.key);if(!rec)throw new Error('Lokaler Chunk fehlt');
+      item.blob=rec.blob;item.sha=rec.sha||await sha256(rec.blob);
+      const signal=uploadBudget.start();timer=setTimeout(()=>uploadBudget.abort?.abort(),60000);
+      start=performance.now();
+      const response=await fetch(`${SERVER}/upload/${item.room}/${item.guest}/${item.sessionId}/${String(item.idx).padStart(6,'0')}?ext=${encodeURIComponent(item.ext||'pcm')}&logical=${encodeURIComponent(item.logical||'main')}`,{method:'PUT',headers:{'Content-Type':'application/octet-stream',Authorization:'Bearer '+guestToken,'X-Guest-Client':guestClientSecret,'X-Chunk-SHA256':item.sha},body:item.blob,signal});
+      const receipt=await response.json();
+      if(!response.ok||(receipt.logical||'main')!==(item.logical||'main')||receipt.idx!==item.idx||receipt.bytes!==item.blob.size||receipt.sha256!==item.sha)throw new Error('Upload-Quittung ungültig: '+response.status);
+      const seconds=Math.max(0.1,(performance.now()-start)/1000);
+      const acknowledgedAt = performance.now();
+      pruneLiveAcks(acknowledgedAt);
+      liveAckWindow.push([acknowledgedAt, receipt.bytes]);
+      uploadRate=item.blob.size/seconds;uploadBudget.account(item.blob.size);uploadBudget.observe(item.blob.size,seconds);
+      return true;
+    } catch(e){
+      if(e.uploadPolicy||uploadBudget.cancelledByPolicy)return null;
+      uploadRetries++;
+      if(start!==null){uploadBudget.account(item.blob.size);if(navigator.onLine)uploadBudget.observe(0,1);}
+      return false;
+    } finally{clearTimeout(timer);uploadBudget.done();}
+  }
+
+
+  // ---------- Warn on unload ----------
+  window.addEventListener("beforeunload", (e) => {
+    if (isRecording || uploadQueue.length > 0 || uploaderRunning || trackManifest && !trackManifest.finalized) {
+      e.preventDefault();
+      e.returnValue = "Aufnahme läuft oder Upload/Finalisierung ist nicht fertig. Wirklich schliessen? Bereits lokal persistierte Chunks bleiben zur Wiederaufnahme erhalten.";
+      return e.returnValue;
+    }
+  });
+
+  // ---------- Phase 2: Host-Heartbeat + Remote-Trigger ----------
+  // Steuerung UND Telemetrie laufen ausschliesslich ueber den WebSocket.
+  // Der Gast sendet alle 2s einen Heartbeat (state, Mic-/Speaker-Label, RMS,
+  // Queue) und empfaengt:
+  //   - server_time : fuer Clock-Offset
+  //   - command     : { action: "start"|"stop"|null, start_at, session }
+  //   - settings    : { audio_only, debug_level }
+  // Nur der Chunk-Upload laeuft weiterhin ueber HTTP (PUT /upload ...).
+  const HEARTBEAT_MS = 2000;
+  const WS_PING_MS   = 25000;     // Keepalive gegen Proxy-/Idle-Timeouts
+  const LEVEL_MS     = 200;       // Pegel-Updates an den Host (klein + haeufig)
+  let serverOffset = 0;           // server_time - client_time (ms)
+  let lastCmdSession = null;      // schon verarbeitete Host-Aktion (Idempotenz)
+  let scheduledStart = null;      // Timer-Handle fuer geplanten Start
+  let pendingSessionId = null;    // Session-ID vom Host (gemeinsam für Uploads + Marker)
+
+  function currentState() {
+    if (recordingStopTask) return "stopping";
+    if (isRecording) return "recording";
+    if (recordingStarting) return "starting";
+    if (uploaderRunning || uploadQueue.length > 0) return "uploading";
+    if (recordingError) return "error";
+    if (trackManifest?.closed && trackManifest.count && !trackManifest.finalized) return "finalizing";
+    if (trackManifest?.finalized) return "done";
+    return "idle";
+  }
+
+  // ---------- Unauffälliger Verbindungshinweis ----------
+  // Spiegelt den WebSocket-Zustand als kleine Statusanzeige im Header.
+  function setConnState(state) {
+    const el = $("connIndicator");
+    if (!el) return;
+    el.setAttribute("data-state", state);
+    const t = $("connText");
+    if (t) t.textContent = state === "connected" ? "verbunden"
+                          : state === "offline"   ? "getrennt — verbinde neu…"
+                          : "verbinde…";
+  }
+
+  // ---------- WebSocket-Kanal (Echtzeit, einzige Steuer-/Telemetrie-Verbindung) ----------
+  let ws = null;
+  let wsConnected = false;
+  let wsReconnectTimer = null;
+  let wsReconnectDelay = 1000;    // waechst bei wiederholten Fehlversuchen (Backoff)
+
+  function wsUrl() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${location.host}/ws/guest/${encodeURIComponent(room)}/`
+         + `${encodeURIComponent(guest)}`;
+  }
+
+  function connectWs() {
+    if (!guest || !room) {
+      // Diagnose: WS wird uebersprungen, weil guest/room noch fehlen.
+      try { console.warn('[ws] connectWs uebersprungen — guest=', guest, 'room=', room); } catch {}
+      // Wenn der Gastname bereits da ist, aber room noch nicht (Race mit resolveToken),
+      // plane einen erneuten Versuch ein.
+      if (guest && !room) scheduleWsReconnect();
+      return;     // erst nach Token + Name-Gate
+    }
+    const url = wsUrl();
+    // Never log the bearer token or browser identity proof.
+    setConnState("connecting");
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      try { console.error('[ws] WebSocket()-Konstruktor fehlgeschlagen:', e); } catch {}
+      try { log('WebSocket() Konstruktor fehlgeschlagen: ' + (e && e.message ? e.message : String(e)), 'err'); } catch {}
+      scheduleWsReconnect();
+      return;
+    }
+    ws.onopen = () => {
+      try { console.log(PodcastUX.t('ux.log_connected')); } catch {}
+      ws.send(JSON.stringify({type:'hello',client:guestClientSecret,token:guestToken}));
+      wsConnected = true;
+      wsReconnectDelay = 1000;       // Backoff zuruecksetzen
+      if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+      setConnState("connected");
+      log("Echtzeit-Verbindung zum Host aktiv (WebSocket).", "ok");
+      sendHeartbeat();   // sofort initialen Status senden
+    };
+    ws.onmessage = (ev) => {
+      let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === "command") {
+        if (typeof msg.server_time === "number") serverOffset = msg.server_time - Date.now();
+        applyGuardrails(msg.guardrails);
+        applyHostSettings(msg.settings);
+        handleCommand(msg.command);
+        // Sprint 2: gast-gezieltes Mic-Kommando (falls vorhanden).
+        if (msg.mic_cmd) handleMicCommand(msg.mic_cmd);
+      }
+      // "pong" braucht keine Behandlung -- er haelt nur die Verbindung warm.
+    };
+    ws.onclose = (ev) => {
+      wsConnected=false;ws=null;setConnState('offline');
+      if(ev.code===4409||ev.code===4403||ev.code===4401||ev.code===4404){
+        clearTimeout(wsReconnectTimer);wsReconnectTimer=null;
+        guestCall?.dispose();guestCall=null;
+        const message=PodcastUX.t(ev.code===4404?'room_deleted':ev.code===4409?'guest_identity_busy':'guest_invitation_invalid');
+        setStatus(message);log(message,'err');
+        if(isRecording)stopRecording().catch(e=>log(PodcastUX.error(e),'err'));
+        return;
+      }
+      scheduleWsReconnect();
+    };
+    ws.onerror = (ev) => { try { console.error('[ws] onerror', ev); } catch {} try { ws.close(); } catch {} };
+  }
+
+  function scheduleWsReconnect() {
+    if (wsReconnectTimer) return;
+    // Exponentielles Backoff mit Jitter, gedeckelt bei 10s.
+    const jitter = Math.floor(Math.random() * 400);
+    const delay = Math.min(wsReconnectDelay, 10000) + jitter;
+    wsReconnectTimer = setTimeout(() => { wsReconnectTimer = null; connectWs(); }, delay);
+    wsReconnectDelay = Math.min(wsReconnectDelay * 2, 10000);
+  }
+
+  function telemetryPayload() {
+    return {
+      display_name: displayName || guest,
+      client_id: lobbyId,
+      session: sessionId,
+      state: currentState(),
+      mic_label: currentMicLabel(),
+      speaker_label: currentSpeakerLabel(),
+      rms: currentRms,
+      queue: uploadQueue.length,
+      upload_kbps_15s: liveUploadRate(),
+      upload_retries: uploadRetries,
+      rec_mb: +(recBytes / 1024 / 1024).toFixed(2),
+      up_mb: +(upBytes / 1024 / 1024).toFixed(2),
+      mode: audioOnly ? "audio" : "video",
+      // Sprint 2: Mikrofon-Inventar, damit der Host remote wechseln kann.
+      mic_devices: micInventory(),
+      current_mic_deviceId: currentMicDeviceId(),
+      // Was der Browser wirklich liefert (kann von der Auswahl abweichen).
+      active_mic_deviceId: activeMicDeviceId(),
+      mic_active: !!activeAudioTrack(),
+      mic_alert: micAlert,
+      mic_lost_during_recording: micLostDuringRec,
+      // Ergebnis eines zuvor angeforderten Wechsels (Host zeigt es an).
+      mic_last_result: micLastResult,
+      mic_self_result: micSelfResult,
+      // Start-Gate: Berechtigungen, Kamera und aktive Bereit-Meldung.
+      peak: currentPeak,
+      permissions: { microphone: permState.microphone, camera: permState.camera },
+      cam_active: !!activeCamTrack(),
+      audio_only: audioOnly,
+      declared_ready: declaredReady,
+      console: consoleBuf.splice(0)
+    };
+  }
+
+  // Sendet Telemetrie ueber den WebSocket. Kein HTTP-Fallback mehr:
+  // Ist der Socket gerade getrennt, wird der Heartbeat einfach uebersprungen;
+  // beim naechsten Reconnect (onopen) geht sofort wieder einer raus.
+  function sendHeartbeat() {
+    if (!guest) return;
+    if (ws && wsConnected && ws.readyState === 1) {
+      try { ws.send(JSON.stringify({ type: "heartbeat", ...telemetryPayload() })); }
+      catch { /* naechster Tick / Reconnect uebernimmt */ }
+    }
+  }
+
+  // Keepalive: haelt die Verbindung auch bei ruhigen Phasen (z.B. waehrend der
+  // Aufnahme, wenn der Main-Thread ausgelastet ist) gegen Proxy-Timeouts offen.
+  function wsPing() {
+    if (ws && wsConnected && ws.readyState === 1) {
+      try { ws.send(JSON.stringify({ type: "ping" })); } catch {}
+    }
+  }
+
+  // Kompatibler Einstiegspunkt fuer bestehende Aufrufer.
+  function heartbeat() { sendHeartbeat(); }
+
+  // Sprint 2 (QA): Pegel haeufiger senden als der 2s-Heartbeat, damit die
+  // Host-Anzeige live wirkt. Das Paket ist bewusst winzig (nur RMS) und
+  // loest serverseitig KEINEN vollen Status-Rebuild aus.
+  // Wir senden nur, wenn sich der Pegel spuerbar geaendert hat oder er noch
+  // nicht auf Null ausgelaufen ist -- Stille erzeugt so keinen Traffic.
+  // Wichtig: KEINE "hat sich kaum geaendert"-Unterdrueckung mehr. Die alte
+  // Variante konnte den Host auf einem Wert einfrieren lassen, wenn der Pegel
+  // knapp unter der Schwelle blieb -- genau das Symptom "Balken haengt fest".
+  // Das Paket ist winzig (~40 Byte), 5/s sind vernachlaessigbar.
+  function sendLevel() {
+    if (!guest) return;
+    if (!(ws && wsConnected && ws.readyState === 1)) return;
+    // Wir senden den ROHEN RMS und zusaetzlich den Peak. Die Ballistik
+    // (Attack/Release/Peak-Hold) macht ausschliesslich der Host.
+    try {
+      ws.send(JSON.stringify({
+        type: "level",
+        rms:  currentRms || 0,
+        peak: currentPeak || 0
+      }));
+    } catch {}
+  }
+
+  // Admin-Einstellungen fuer Bereitschaft und Clipping uebernehmen.
+  function applyGuardrails(g) {
+    if (!g) return;
+    if (typeof g.require_guest_ready === "boolean") {
+      const changed = g.require_guest_ready !== requireGuestReady;
+      requireGuestReady = g.require_guest_ready;
+      if (changed) renderReadyChecks();
+    }
+    if (typeof g.clip_threshold_dbfs === "number") clipThresholdDbfs = g.clip_threshold_dbfs;
+    if (typeof g.clip_min_samples === "number") clipMinSamples = Math.max(1, g.clip_min_samples);
+  }
+
+  function scheduleAbsoluteStop(stopAtMs) {
+    if (scheduledStop) clearTimeout(scheduledStop);
+    scheduledStopAt = Number(stopAtMs) || 0;
+    if (!scheduledStopAt) return;
+    const wait = Math.max(0, scheduledStopAt - (Date.now() + serverOffset));
+    scheduledStop = setTimeout(() => {
+      scheduledStop = null;
+      stopRecording();
+    }, wait);
+  }
+
+  function handleCommand(cmd) {
+    // Best-practice: Idempotenz muss Action (und idealerweise issued_at) berücksichtigen.
+    // Der Server nutzt für START und STOP dieselbe session-ID (rec_session).
+    // Ein reines session-Dedupe würde STOP fälschlich wegfiltern.
+    if (!cmd || !cmd.action) return;
+
+    const action = String(cmd.action || "");
+    const sess = String(cmd.session || "");
+    const issued = (typeof cmd.issued_at === "number") ? cmd.issued_at : 0;
+
+    // Dedupe-Key: action + session + issued_at (falls vorhanden), sonst action+session.
+    const cmdKey = issued ? `${action}:${sess}:${issued}` : `${action}:${sess}`;
+    if (cmdKey === lastCmdSession) return;   // schon verarbeitet
+    lastCmdSession = cmdKey;
+
+    if (action === "start" && cmd.start_at && !isRecording) {
+      if (!sess) return;
+
+      // Gemeinsame Session-ID vom Host übernehmen (für Uploads + später Marker).
+      pendingSessionId = sess;
+
+      const localStart = cmd.start_at - serverOffset;
+      const delay = Math.max(0, localStart - Date.now());
+      log(`Host hat Aufnahme ausgelöst — Start in ${(delay/1000).toFixed(1)}s`, "ok");
+      if (scheduledStart) clearTimeout(scheduledStart);
+      const secs = Math.max(1, Math.ceil(delay / 1000));
+      setStatus(`▶ Host startet die Aufnahme — Countdown ${secs}…`);
+      renderReadyChecks();
+      runCountdown(secs, () => {
+        if (!isRecording) _doStartRecording();
+      });
+      scheduleAbsoluteStop(cmd.stop_at ? Number(cmd.stop_at) : 0);
+      // Safety: falls Tab gedrosselt wird, zusaetzlich exakter Timer.
+      scheduledStart = setTimeout(() => {
+        scheduledStart = null;
+        if (!isRecording && !countingDown) _doStartRecording();
+      }, delay);
+
+    } else if (action === "stop") {
+      if (scheduledStart) { clearTimeout(scheduledStart); scheduledStart = null; }
+      cancelCountdown();
+
+      // Alle Gaeste stoppen auf demselben absoluten Serverzeitpunkt.
+      const stopAt = Number(cmd.stop_at || 0);
+      if (stopAt && stopAt > Date.now() + serverOffset + 25) {
+        scheduleAbsoluteStop(stopAt);
+        setStatus("⏹ Aufnahme endet synchron…");
+        log(PodcastUX.t('ux.log_sync_stop'), 'ok');
+        return;
+      }
+      if (scheduledStop) { clearTimeout(scheduledStop); scheduledStop = null; }
+      scheduledStopAt = 0;
+      setStatus("⏹ Host hat die Aufnahme beendet — stoppe…");
+      log(PodcastUX.t('ux.log_stop'), 'ok');
+      stopRecording();
+      // stopRecording also resets readiness when setup failed or was cancelled.
+    }
+  }
+
+  // Feature 8: Custom Branding anwenden (inkl. Logo + bedingter Header-Linie)
+  // IMPORTANT: do NOT override semantic success color (--ok). Keep it green.
+  // Use --brand for branding accents.
+  (() => {
+    try {
+      // Bereits serverseitig mit dem Token-Raum gerendert; nicht durch globales Branding ersetzen.
+      const b = window.__BRANDING__ || {};
+      const brandHead = $("lobbyBrand")?.closest(".guest-brand-head");
+      const brandImg = $("lobbyBrandImg");
+      const logoSrc = (b && b.ok)
+        ? ((window.OpenPodcastBranding && window.OpenPodcastBranding.logoUrl()) || b.logo || b.favicon)
+        : "";
+      const hasLogo = !!logoSrc;
+      if (brandHead) brandHead.classList.toggle("has-logo", hasLogo);
+      if (brandImg && hasLogo) {
+        brandImg.src = logoSrc;
+        brandImg.onload = () => {
+          if (brandHead) brandHead.classList.add("has-logo");
+        };
+        brandImg.onerror = () => {
+          if (brandHead) brandHead.classList.remove("has-logo");
+        };
+        $("lobbyBrand")?.classList.add("show");
+      }
+      if (!b.ok) return;
+      if (b.color) {
+        /* Farben kommen serverseitig aus BRANDING-Block */;
+        try {
+          const hex = String(b.color).trim();
+          const m = /^#([0-9a-fA-F]{6})$/.exec(hex);
+          if (m) {
+            const n = parseInt(m[1], 16);
+            const r = (n >> 16) & 255, g = (n >> 8) & 255, bl = n & 255;
+            const mix = (c) => Math.max(0, Math.min(255, Math.round(c + (255 - c) * 0.18)));
+            const rh = mix(r), gh = mix(g), bh = mix(bl);
+            const hover = '#' + [rh, gh, bh].map(x => x.toString(16).padStart(2, '0')).join('');
+            /* Farben kommen serverseitig aus BRANDING-Block */;
+          }
+        } catch {}
+      }
+      if (b.name) {
+        document.title = 'Recorder · ' + b.name;
+        const brandNameEl = $("lobbyBrandName");
+        if (brandNameEl) brandNameEl.textContent = b.name;
+      }
+      if (b.favicon) {
+        let link = document.querySelector('link[rel="icon"]');
+        if (!link) { link = document.createElement('link'); link.rel = 'icon'; document.head.appendChild(link); }
+        link.href = b.favicon;
+      }
+    } catch {}
+  })();
+
+  // ---------- Init ----------
+  async function init() {
+    try {
+      // Zuerst Token aufloesen -> Raum ermitteln
+      const tokenOk = await resolveToken();
+      if (!tokenOk) return;  // redirect zu token_error.html schon ausgeloest
+
+      try {
+        db = await openDb();
+        await requestPersistence();
+        await gcOldChunks();
+      } catch (err) {
+        log("IndexedDB nicht verfügbar: " + err.message + " — Aufnahme wird aus Datensicherheitsgründen nicht gestartet", "err");
+        setStatus("Lokaler Speicher nicht verfügbar — Aufnahme blockiert.");
+        return;
+      }
+      if (db) {
+        try { await recoverPendingUploads(); }
+        catch (err) { log("Recovery-Fehler: " + err.message, "err"); }
+        setInterval(() => monitorStorage().catch(()=>{}), 5000);
+        setInterval(()=>finishPending(),10000);
+        window.addEventListener('online', () => { studioEvent('network_recovered'); finishPending(); runUploader(); });
+        window.addEventListener('offline', () => { studioEvent('network_lost'); monitorStorage().catch(()=>{}); });
+      }
+
+      setStatus("Frage Berechtigungen ab…");
+      // Im Default (Audio-Only) reicht Audio. Bei Video-Modus holen wir Video beim Rebuild.
+      if (!guestCall) {
+        guestCall=PodcastJitsi.mountGuest({budget:uploadBudget,room,token:guestToken,clientSecret:()=>guestClientSecret,
+          name:()=>displayName,parent:$('bottomStack'),onState:async value=>{
+            if(!isRecording&&!recordingStarting){
+              const p=value.profile;const changed=captureProfile&&JSON.stringify(captureProfile)!==JSON.stringify(p);
+              captureProfile=p;AUDIO_SAMPLE_RATE=p.sample_rate;CHUNK_MS=p.chunk_ms;VIDEO_BITRATE=p.video_bitrate;AUDIO_BITRATE=p.audio_bitrate;
+              audioOnly=!p.video;
+              if(changed&&stream){try{await startPreview();}catch(e){log(e.message,'err');}}
+            }
+          }});
+        mediaOwner.addEventListener('lost',event=>{studioEvent('device_'+event.detail.kind+'_lost');});
+      }
+      await listDevices();
+      await startPreview();
+      await listDevices(); // Labels are now available, without a second GUM request.
+
+      // Log initial device choices once we have labels (after permissions + enumerateDevices).
+      try {
+        const micTxt = $("micSel")?.options[$("micSel").selectedIndex]?.text || "";
+        const camTxt = $("camSel")?.options[$("camSel").selectedIndex]?.text || "";
+        const spkTxt = $("spkSel")?.options[$("spkSel").selectedIndex]?.text || "";
+        if (micTxt) log("Mikrofon initial: " + micTxt, "ok");
+        if (camTxt && !audioOnly) log("Kamera initial: " + camTxt, "ok");
+        if (spkTxt) log("Ausgabe initial: " + spkTxt, "ok");
+      } catch {}
+
+      setStatus("Bereit. Warte auf Host-Start…");
+      log("Live-Vorschau aktiv. Warte auf Host-Start.", "ok");
+
+      // Phase 2: Heartbeat-Loop starten, damit der Host uns sieht
+      heartbeat();
+      setInterval(heartbeat, HEARTBEAT_MS);
+      setInterval(sendLevel, LEVEL_MS);  // feingranulare Pegel fuer den Host
+      setInterval(wsPing, WS_PING_MS);   // Keepalive gegen Idle-Timeouts
+
+      // Sprint 3: ab jetzt Geraete-Hotplug beobachten (Labels sind da).
+      watchDeviceChanges();
+    } catch (err) {
+      log("Init-Fehler: " + err.message, "err");
+      setStatus("Fehler: " + err.message);
+    }
+  }
+
+  // Geraete-Auswahl: nur wenn schon ein Stream laeuft, Stream neu aufbauen.
+  $("camSel").addEventListener("change", () => {
+    try {
+      const lbl = $("camSel")?.options[$("camSel").selectedIndex]?.text || "";
+      log("Kamera gewählt: " + lbl, "ok");
+      heartbeat();
+    } catch {}
+    if (stream) startPreview();
+  });
+  $("micSel").addEventListener("change", async () => {
+    const sel = $("micSel");
+    const id = sel && sel.value;
+    try {
+      log("Mikrofon gewählt: " + (micLabelFor(id) || ""), "ok");
+    } catch {}
+    // Immer neu binden -- auch ohne laufenden Stream. Eine Auswahl ohne
+    // getUserMedia() ändert am aufgenommenen Signal nichts.
+    if(!id)return;
+    const label=micLabelFor(id)||PodcastUX.t('ux.mic_choose');
+    micSelfResult={state:'pending',label,error:''};heartbeat();
+    try {
+      const got=await rebindMic(id,'Auswahl im Gast-Panel');
+      if(got!==id)throw new Error(PodcastUX.t('ux.mic_unconfirmed'));
+      micSelfResult={state:'success',label,error:''};heartbeat();
+    } catch(err) {
+      micSelfResult={state:'error',label,error:PodcastUX.error(err)};
+      log(PodcastUX.format('ux.log_mic_fail',{v:PodcastUX.error(err)}),'err');
+      heartbeat();
+    }
+  });
+  $("spkSel").addEventListener("change", async () => {
+    const v = $("preview");
+    const id = $("spkSel").value;
+    if (v && typeof v.setSinkId === "function" && id) {
+      try { await v.setSinkId(id); log("Tonausgabe gewechselt: " + currentSpeakerLabel(), "ok"); }
+      catch (e) { log("Tonausgabe-Wechsel fehlgeschlagen: " + e.message, "err"); }
+    }
+  });
+
+  // ---------- Hochkant-Umschalter (reine Anzeige) ----------
+  {
+    const pBtn = $("portraitBtn");
+    if (pBtn) pBtn.addEventListener("click", () => setPortrait(!portrait));
+    const fBtn = $("flip180Btn");
+    if (fBtn) fBtn.addEventListener("click", () => setFlip180(!flip180));
+    const pv = $("preview");
+    if (pv) pv.addEventListener("loadedmetadata", () => applyPortraitLayout());
+    window.addEventListener("resize", () => { if (portrait) applyPortraitLayout(); });
+  }
+
+  // ---------- Name-Gate ----------
+  function slugifyName(s) {
+    return s.trim()
+      .replace(/\s+/g, "-")
+      .replace(/[^a-zA-Z0-9_-]/g, "")
+      .slice(0, 40);
+  }
+
+  // ---------- Debug hooks (UI-visible) ----------
+  // Helps diagnose cases where the guest never appears / WS never handshakes.
+  try {
+    window.addEventListener('error', (e) => {
+      try { log('JS-Fehler: ' + (e && e.message ? e.message : 'unbekannt'), 'err'); } catch {}
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      try {
+        const r = (e && e.reason) ? e.reason : 'unbekannt';
+        const msg = (r && r.message) ? r.message : String(r);
+        log('Promise-Fehler: ' + msg, 'err');
+      } catch {}
+    });
+  } catch {}
+
+  let nameSubmitting=false;
+  async function submitName() {
+    if(nameSubmitting || !consentGranted)return;
+    nameSubmitting=true;
+    try {
+    try { log(PodcastUX.t('ux.log_name_submit'), 'ok'); } catch {}
+
+    // Ensure token was resolved (room is needed for WS + uploads).
+    if (!consentGranted || !room) {
+      try { console.log(PodcastUX.t('ux.log_resolve')); } catch {}
+      const ok = await resolveToken();
+      if (!ok) return;
+    }
+
+    const raw = $("nameInput").value.trim();
+    const slug = slugifyName(raw);
+    if (slug.length < 2) {
+      $("nameHint").textContent = "Bitte mindestens 2 gültige Zeichen eingeben.";
+      $("nameHint").style.color = "var(--accent)";
+      return;
+    }
+    guest = studioGuest; // Stable token-bound track identity; display name remains independent.
+    displayName = raw;
+    // Der Gast ist jetzt eine echte Gastspur -- die Lobby-Karte entfaellt.
+    lobbyStage = "named";
+    stopLobbyPresence(true);
+
+    // Log-Event: Gast hat seinen Namen eingegeben und betritt die Recorder-UI.
+    try { log(`Name bestätigt: ${displayName} (${guest})`, "ok"); } catch {}
+    const url = new URL(location.href);
+    url.searchParams.delete("guest");
+    history.replaceState(null, "", url.toString());
+
+    // Oben im Header nicht mehr den Token-/Name-Hinweis zeigen, sobald der Name feststeht.
+    // Session-ID kommt erst per Host-Command; deshalb hier ohne "Session:" anzeigen.
+    const sessionInfo = $("sessionInfo");
+    if (sessionInfo) {
+      sessionInfo.textContent = `Gast: ${displayName} (${guest})`;
+    }
+
+    document.body.dataset.guestPhase="recording";
+    $("nameGate").style.display = "none";
+    $("recorderUI").style.display = "flex";
+
+    // Recorder richtig initialisieren (Permissions, enumerateDevices, Preview, Heartbeat-Loop)
+    // nachdem der Name feststeht.
+    await init();
+
+    // Berechtigungen pruefen und die Bereitschafts-Checkliste laufend
+    // aktualisieren (Geraetewechsel, entzogene Freigaben, Modewechsel).
+    refreshPermissions().then(renderReadyChecks).catch(() => {});
+    setInterval(() => {
+      refreshPermissions().then(renderReadyChecks).catch(() => renderReadyChecks());
+    }, 2000);
+
+    // Echtzeit-Kanal aufbauen, sobald der Gastname (und damit guest) feststeht.
+    try { console.log(PodcastUX.t('ux.guest_connecting')); } catch {}
+    try { log('connectWs(): '+PodcastUX.t('guest_connecting'), 'ok'); } catch {}
+    connectWs();
+
+    // Sofort Heartbeat senden, damit UI/Host direkt den Namen sieht
+    try { heartbeat(); } catch {}
+
+    } finally {nameSubmitting=false;}
+  }
+
+  const readyBtnEl = $("readyBtn");
+  if (readyBtnEl) {
+    readyBtnEl.addEventListener("click", () => {
+      if (!requireGuestReady || !techReady()) { renderReadyChecks(); return; }
+      setDeclaredReady(!declaredReady);
+    });
+  }
+
+  $("nameBtn").addEventListener("click", submitName);
+  $("nameInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") submitName();
+  });
+
+  // Log-Event: Gast hat die Seite aufgerufen, bevor er den Namen eingetragen hat.
+  // Das landet in der Admin-Log-Konsole (rooms -> Logs), sobald der erste Heartbeat gesendet wird.
+  try {
+    log("Name-Gate geöffnet (Gast hat Seite vor Namenseingabe aufgerufen).", "ok");
+    // Sofortigen (best-effort) Heartbeat versuchen: room ist nach resolveToken() bekannt,
+    // guest aber noch nicht. Daher nur puffern; der erste Heartbeat nach submitName() sendet es.
+  } catch {}
+
+  const preset = params.get("guest");
+  if (preset) { $("nameInput").value = preset; }
+  // Lobby-Anmeldung startet sofort am Name-Gate, vor Name und Medienfreigabe.
+  $("consentLoading").textContent=PodcastUX.t("guest_loading");
+  resolveToken().then(ok => {
+    if (ok && !guest) { lobbyStage = "naming"; startLobbyPresence(); }
+    if(!ok && $('consentLoading')&&!$('consentLoading').textContent)$('consentLoading').textContent=PodcastUX.t('guest_error');
+  });
+  if(consentGranted)$("nameInput").focus();
+})();
+</script>
+</body>
+<!-- local-first recording and integrity pipeline -->
+</html>

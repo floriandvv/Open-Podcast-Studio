@@ -1,0 +1,20 @@
+services:
+  openpodcast:
+    build: .
+    image: openpodcast:1.1.0-local
+    pull_policy: build
+    container_name: openpodcast
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+      WHISPER_SPRING_URL: ${WHISPER_SPRING_URL:-http://host.docker.internal:8080}
+      WHISPER_MODEL: ${WHISPER_MODEL:-ggml-tiny}
+      WHISPER_TIMEOUT_S: ${WHISPER_TIMEOUT_S:-3600}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data:/data

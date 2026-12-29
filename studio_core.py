@@ -4,10 +4,12 @@ Single-process deployment: filesystem commits + SQLite WAL, bounded workers.
 """
 from __future__ import annotations
 import asyncio
+import transcription as tr
 import copy
 import csv
 import hashlib
 import hmac
+import http.client
 import io
 import json
 import math
@@ -25,9 +27,11 @@ import zipfile
 from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 from recording_profiles import normalize_profile, resolve_profile, expected_streams
 from recording_processing import build_recording
+from marker_migration import (migrate_legacy_markers, rekey_marker_extras, clear_marker_migration,
+                              numeric_category_mapping, migrate_marker_kind_column)
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
@@ -37,10 +41,10 @@ PROFILE_BASE = dict(sample_rate=48000, channels=1, width=1280, height=720, fps=3
                     max_duration_s=14400, container="pcm", codec="pcm_s16le", video=False)
 PROFILES = [dict(PROFILE_BASE, id="audio-standard", name="Audio Standard"),
             dict(PROFILE_BASE, id="audio-high", name="Audio High Quality", sample_rate=96000, channels=2)]
-DEFAULTS = dict(profiles=PROFILES, default_profile="audio-standard",
-                marker_categories=[dict(id="ad", label="Werbung", color="#f59e0b"),
-                                   dict(id="cut_in", label="Schnitt Anfang", color="#e5484d"),
-                                   dict(id="cut_out", label="Schnitt Ende", color="#30a46c")],
+DEFAULTS = dict(transcription_mode='tracks', show_markers=True, share_links_enabled=False, share_link_ttl_hours=168, transfer_provider='off', profiles=PROFILES, default_profile="audio-standard",
+                marker_categories=[dict(id=1, label="Werbung", color="#f59e0b"),
+                                   dict(id=2, label="Schnitt Anfang", color="#e5484d"),
+                                   dict(id=3, label="Schnitt Ende", color="#30a46c")],
                 consent_text="Ich stimme der Aufnahme, lokalen Zwischenspeicherung und Übertragung meiner Audio-/Videodaten für diese Produktion zu. Live-Call-Daten werden durch den gewählten Live-Call-Anbieter verarbeitet.",
                 consent_text_en="I consent to recording, local storage and transfer of my audio/video data for this production. Live-call data is processed by the selected live-call provider.", privacy_policy="", retention_days=30, diagnostic_days=14,
                 storage_region="Nicht konfiguriert", backup_policy="Nicht konfiguriert",
@@ -109,13 +113,28 @@ class Studio:
         self.guest_socket_rooms = {}
         self.rate = OrderedDict()
         self.jobs = asyncio.Semaphore(2)
+        self.whisper_url = os.getenv("WHISPER_SPRING_URL", "http://host.docker.internal:8080").strip().rstrip("/")
+        self.whisper_model = os.getenv("WHISPER_MODEL", "ggml-tiny").strip()
+        try:
+            self.whisper_timeout = float(os.getenv("WHISPER_TIMEOUT_S", "3600"))
+        except (TypeError, ValueError):
+            self.whisper_timeout = 3600.0
+        if not math.isfinite(self.whisper_timeout):
+            self.whisper_timeout = 3600.0
+        self.whisper_timeout = max(10.0, min(self.whisper_timeout, 14400.0))
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", self.whisper_model):
+            raise RuntimeError("WHISPER_MODEL must contain 1-80 letters, digits, dots, underscores or hyphens")
+        self.transcription_task = None
         # Last committed room snapshots let maintenance skip idle SQLite opens.
         self._room_state_saved = {}
         self.production = os.getenv("STUDIO_PRODUCTION", "0") == "1"
         self.origins = set(filter(None, os.getenv("STUDIO_ALLOWED_ORIGINS", "").split(",")))
         self.init_db()
+        self.migrate_marker_ids()
         self.config = self.load_config()
+        self.migrate_marker_type_ids()
         self.repair_deleted_room_data()
+        self.repair_track_names()
         self.restore_rooms()
 
     @contextmanager
@@ -152,6 +171,9 @@ class Studio:
             CREATE TABLE IF NOT EXISTS room_state (room TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS marker_extra (id TEXT PRIMARY KEY, label TEXT DEFAULT '',
               color TEXT DEFAULT '#30a46c', locked INTEGER DEFAULT 0, approved INTEGER DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS share_links(id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL,
+              room TEXT NOT NULL, session TEXT NOT NULL, filename TEXT NOT NULL, created REAL NOT NULL,
+              expires REAL NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, ts REAL, actor TEXT,
               action TEXT, target TEXT, detail TEXT);
             CREATE TABLE IF NOT EXISTS privacy_requests (id TEXT PRIMARY KEY, owner TEXT, room TEXT,
@@ -165,8 +187,19 @@ class Studio:
               credential_hash TEXT NOT NULL UNIQUE,client_hash TEXT NOT NULL,invitation_id TEXT NOT NULL,
               created REAL NOT NULL,expires REAL NOT NULL,revoked INTEGER NOT NULL DEFAULT 0);
             CREATE UNIQUE INDEX IF NOT EXISTS guest_session_browser ON guest_sessions(room,client_hash) WHERE revoked=0;
+            CREATE TABLE IF NOT EXISTS transcript_sources(room TEXT,session TEXT,mode TEXT NOT NULL,
+              PRIMARY KEY(room,session));
+            CREATE TABLE IF NOT EXISTS transcriptions(room TEXT NOT NULL,session TEXT NOT NULL,guest TEXT NOT NULL,
+              status TEXT NOT NULL,model TEXT NOT NULL,text TEXT,segments TEXT,error TEXT,
+              attempts INTEGER NOT NULL DEFAULT 0,next_attempt REAL NOT NULL DEFAULT 0,
+              created REAL NOT NULL,updated REAL NOT NULL,PRIMARY KEY(room,session,guest));
+            CREATE INDEX IF NOT EXISTS transcription_queue ON transcriptions(status,next_attempt,created);
             """)
             c.execute('BEGIN IMMEDIATE')
+            columns = {x[1] for x in c.execute('PRAGMA table_info(transcriptions)')}
+            for name, kind in [('speaker','TEXT'),('inputs','TEXT'),('progress_percent','REAL'),('eta_seconds','REAL')]:
+                if name not in columns:
+                    c.execute(f'ALTER TABLE transcriptions ADD COLUMN {name} {kind}')
             # Transactional, repeatable upgrade: historical chunks retain the "main" namespace.
             if 'logical' not in {r[1] for r in c.execute('PRAGMA table_info(chunks)')}:
                 c.execute('ALTER TABLE chunks RENAME TO chunks_v1')
@@ -176,11 +209,129 @@ class Studio:
             if 'stream_expected' not in {r[1] for r in c.execute('PRAGMA table_info(tracks)')}:
                 c.execute('ALTER TABLE tracks ADD COLUMN stream_expected TEXT')
             c.execute("INSERT OR IGNORE INTO security VALUES (1,?)", (secrets.token_hex(16),))
+            # A worker process may have stopped while sending a WAV; resume durable jobs after restart.
+            c.execute("UPDATE transcriptions SET status='pending',progress_percent=NULL,eta_seconds=NULL,next_attempt=0,updated=? WHERE status='processing'",
+                      (time.time(),))
+
+    def repair_track_names(self):
+        # Historical takes may have a name in only one of the two databases/sidecars.
+        with self.db() as c:
+            rows=c.execute("""SELECT k.room,k.guest,k.session,k.meta,t.speaker FROM tracks k
+                LEFT JOIN transcriptions t USING(room,guest,session)""").fetchall()
+            for row in rows:
+                room,guest,sid=row['room'],row['guest'],row['session']
+                name=tr.track_name(row['meta'],guest,row['speaker'])
+                if not name and all(IDENT.fullmatch(v) for v in (room,guest,sid)):
+                    sidecar=self.uploads/room/guest/sid/'meta.json'
+                    try:
+                        if (sidecar.is_file() and not sidecar.is_symlink() and sidecar.stat().st_size<=131072
+                                and sidecar.resolve().is_relative_to(self.uploads.resolve())):
+                            name=tr.track_name(sidecar.read_text(encoding='utf-8'),guest)
+                    except (OSError,UnicodeError,RuntimeError):
+                        continue
+                if not name:continue
+                try:meta=json.loads(row['meta'] or '{}')
+                except (TypeError,ValueError):meta={}
+                if not isinstance(meta,dict):meta={}
+                if meta.get('display_name')!=name:
+                    meta['display_name']=name
+                    c.execute('UPDATE tracks SET meta=? WHERE room=? AND guest=? AND session=?',
+                              (json.dumps(meta),room,guest,sid))
+                if row['speaker']!=name:
+                    c.execute('UPDATE transcriptions SET speaker=? WHERE room=? AND guest=? AND session=?',
+                              (name,room,guest,sid))
+
+    def migrate_marker_ids(self):
+        """Convert legacy random marker IDs to integers and rekey metadata safely."""
+        with self.a['_DB_LOCK'], self.a['_db_conn']() as c:
+            mapping=migrate_legacy_markers(c)
+        if mapping:
+            with self.db() as c:
+                rekey_marker_extras(c,mapping)
+                c.commit()
+            with self.a['_DB_LOCK'], self.a['_db_conn']() as c:
+                clear_marker_migration(c)
+                c.commit()
+
+    def migrate_marker_type_ids(self):
+        """Migrate category IDs with a durable mapping that survives partial upgrades."""
+        stored_cfg=self.a['_cfg_load']()
+        categories=list(self.config.get('marker_categories') or [])
+        presets=list(stored_cfg.get('branding_presets') or [])
+        definitions=list(categories)
+        for preset in presets:
+            if isinstance(preset,dict):definitions.extend(preset.get('marker_categories') or [])
+
+        with self.a['_DB_LOCK'],self.a['_db_conn']() as c:
+            # Capture legacy text IDs before INTEGER affinity can canonicalize values such as "01".
+            marker_kinds=[str(r[0]) for r in c.execute('SELECT DISTINCT kind FROM markers')]
+            values=[]
+            def add_value(value):
+                if isinstance(value,bool) or value is None:return
+                text=str(value)
+                if text not in values:values.append(text)
+            for item in categories:
+                if isinstance(item,dict):add_value(item.get('id'))
+            for preset in presets:
+                if isinstance(preset,dict):
+                    for item in preset.get('marker_categories') or []:
+                        if isinstance(item,dict):add_value(item.get('id'))
+            for value in marker_kinds:add_value(value)
+
+            c.execute('CREATE TABLE IF NOT EXISTS marker_category_migration(old_id TEXT PRIMARY KEY,new_id INTEGER NOT NULL)')
+            pending={str(row['old_id']):int(row['new_id']) for row in c.execute('SELECT old_id,new_id FROM marker_category_migration')}
+            mapping=numeric_category_mapping(values,definitions,pending)
+            for old,new in mapping.items():
+                c.execute('INSERT OR IGNORE INTO marker_category_migration(old_id,new_id) VALUES(?,?)',(old,new))
+            # Always reload the durable assignments: a prior partial attempt wins.
+            mapping={str(row['old_id']):int(row['new_id']) for row in c.execute('SELECT old_id,new_id FROM marker_category_migration')}
+            for old,new in mapping.items():
+                c.execute('UPDATE markers SET kind=? WHERE kind=?',(new,old))
+            migrate_marker_kind_column(c)
+
+        def convert_list(items):
+            result=[];seen=set()
+            for raw in items:
+                if not isinstance(raw,dict):continue
+                old=str(raw.get('id',''))
+                new=mapping.get(old)
+                if new is None:continue
+                if new in seen:continue
+                seen.add(new);result.append(dict(raw,id=new))
+            return result
+
+        converted=convert_list(categories)
+        category_ids={item['id'] for item in converted}
+        for old in marker_kinds:
+            new=mapping.get(str(old))
+            if new is not None and new not in category_ids:
+                converted.append(dict(id=new,label='Legacy marker type',color='#6b7280'))
+                category_ids.add(new)
+        self.config['marker_categories']=converted
+        stored_cfg['branding_presets']=[dict(p,marker_categories=convert_list(p.get('marker_categories') or []))
+            if isinstance(p,dict) else p for p in presets]
+
+        if stored_cfg!=self.a['_cfg_load']():self.a['_cfg_save'](stored_cfg)
+        with self.db() as c:
+            row=c.execute('SELECT value FROM settings WHERE id=1').fetchone()
+            if row:
+                stored=json.loads(row[0]);stored['marker_categories']=converted
+                c.execute('INSERT OR REPLACE INTO settings VALUES(1,?)',(json.dumps(stored),))
+        self.a['MARKER_KINDS']=set(item['id'] for item in converted)
+        with self.a['_DB_LOCK'],self.a['_db_conn']() as c:
+            c.execute('DELETE FROM marker_category_migration')
 
     def load_config(self):
         with self.db() as c:
             row = c.execute("SELECT value FROM settings WHERE id=1").fetchone()
         stored=json.loads(row[0]) if row else {}
+        previous=copy.deepcopy(stored)
+        dropbox=stored.pop('dropbox_enabled',False) is True
+        drive=stored.pop('google_drive_enabled',False) is True
+        if 'transfer_provider' not in stored:
+            stored['transfer_provider']=('off' if dropbox==drive else 'dropbox' if dropbox else 'google_drive')
+        if stored['transfer_provider'] not in ('off','dropbox','google_drive'):
+            stored['transfer_provider']='off'
         if any(k not in DEFAULTS for k in stored):
             raise RuntimeError("Stored configuration contains unsupported settings; use a new DATA_DIR")
         config = copy.deepcopy(DEFAULTS)
@@ -197,7 +348,7 @@ class Studio:
         # Global audio-quality presets; historical takes keep their snapshots.
         config["profiles"] = [normalize_profile(p) for p in config["profiles"]]
         # Persist the upgrade once; never rewrite historical take/track snapshots.
-        if config != stored:
+        if config != previous:
             with self.db() as c:
                 c.execute("INSERT OR REPLACE INTO settings VALUES(1,?)", (json.dumps(config),))
         return config
@@ -394,19 +545,21 @@ class Studio:
         with self.lock:
             with self.a['_DB_LOCK'],self.a['_db_conn']() as c:
                 owners={r[0] for r in c.execute('SELECT id FROM guest_tokens WHERE room=?',(room,))}
-                markers=[r[0] for r in c.execute('SELECT id FROM markers WHERE room=?',(room,))]
+                markers=[str(r[0]) for r in c.execute('SELECT id FROM markers WHERE room=?',(room,))]
                 for table in ('room_invitations','guest_tokens','markers','recording_sessions','clip_events','guest_logs','rooms'):
                     c.execute('DELETE FROM '+table+' WHERE room=?',(room,))
                 c.commit()
             with self.db() as c:
+                share_ids=[r[0] for r in c.execute('SELECT id FROM share_links WHERE room=?',(room,))]
                 for table in ('guest_sessions','guest_consents','tracks'):
                     owners.update(r[0] for r in c.execute('SELECT owner FROM '+table+' WHERE room=?',(room,)))
                 for owner in owners:
                     for table in ('admissions','guest_claims'):
                         c.execute('DELETE FROM '+table+' WHERE owner=?',(owner,))
                 for marker in markers:c.execute('DELETE FROM marker_extra WHERE id=?',(marker,))
-                for table in ('guest_sessions','guest_consents','privacy_requests','chunks','tracks','takes','room_state'):
+                for table in ('guest_sessions','guest_consents','privacy_requests','chunks','transcriptions','transcript_sources','tracks','takes','room_state','share_links'):
                     c.execute('DELETE FROM '+table+' WHERE room=?',(room,))
+            for share_id in share_ids:self.unlink_share_archive(share_id)
             for owner in owners:
                 self.guest_sockets.pop(owner,None)
                 self.guest_socket_rooms.pop(owner,None)
@@ -417,7 +570,7 @@ class Studio:
             registry={r['room']:r['created_at'] for r in c.execute('SELECT room,created_at FROM rooms')}
             sessions={(r['room'],r['session']) for r in c.execute('SELECT room,session FROM recording_sessions')}
             token_ids={r['id'] for r in c.execute('SELECT id FROM guest_tokens')}
-            marker_ids={r['id'] for r in c.execute('SELECT id FROM markers')}
+            marker_ids={str(r['id']) for r in c.execute('SELECT id FROM markers')}
         with self.lock,self.db() as c:
             orphan_takes=[(r['room'],r['session']) for r in c.execute('SELECT room,session FROM takes') if (r['room'],r['session']) not in sessions]
             for room,session in orphan_takes:
@@ -529,7 +682,10 @@ class Studio:
         with self.db() as c:
             receipt=c.execute("SELECT digest FROM guest_consents WHERE owner=? AND room=?",(token["id"],room)).fetchone()
         if not receipt:raise HTTPException(403,"ux.consent_required")
-        meta = dict(sample_rate=sr, channels=ch, profile=json.loads(take["profile"]),
+        live=self.a['ROOMS'].get(room,{}).get('guests',{}).get(guest,{})
+        live_name=live.get('display_name') if live.get('session')==session else None
+        speaker=tr.track_name(data,guest,live_name) or ''
+        meta = dict(display_name=speaker, sample_rate=sr, channels=ch, profile=json.loads(take["profile"]),
                     consent=True, consent_sha256=receipt[0],
                     started_at=number(data.get("started_at", int(time.time()*1000)), 0, 9999999999999, "started_at"),
                     diagnostics_consent=bool(data.get("diagnostics_consent")))
@@ -569,9 +725,19 @@ class Studio:
                 before = json.loads(old["meta"])
                 if (before["sample_rate"], before["channels"]) != (sr, ch) or before.get('streams') != meta.get('streams'):
                     raise HTTPException(409, "Track format is immutable")
+                if speaker and not tr.track_name(before,guest):
+                    before['display_name']=speaker
+                    c.execute('UPDATE tracks SET meta=? WHERE room=? AND guest=? AND session=?',
+                              (json.dumps(before),room,guest,session))
+                    c.execute('UPDATE transcriptions SET speaker=? WHERE room=? AND guest=? AND session=?',
+                              (speaker,room,guest,session))
+                    atomic_bytes(dest/'meta.json', json_bytes(before))
                 return {"ok": True, "meta": before}
             c.execute("INSERT INTO tracks(room,session,guest,owner,meta,updated) VALUES(?,?,?,?,?,?)",
                       (room, session, guest, token["id"], json.dumps(meta), time.time()))
+            # Invalidate a partial mix immediately when a recovered guest registers.
+            if tr.source_mode(c,room,session) == tr.MIX:
+                c.execute("DELETE FROM transcriptions WHERE room=? AND session=? AND guest=?",(room,session,tr.MIX))
             atomic_bytes(dest / "meta.json", json_bytes(meta))
         return {"ok": True, "meta": meta}
 
@@ -667,6 +833,7 @@ class Studio:
             if t['finalized']:
                 before=json.loads(t['stream_expected']) if t['stream_expected'] else {'main':t['expected']}
                 if counts!=before:raise HTTPException(409,'ux.stream_manifest_conflict')
+                self.enqueue_transcription(room,guest,session)
                 return dict(ok=True,finalized=True,report=json.loads(t['report']))
             if t['stream_expected'] and json.loads(t['stream_expected'])!=counts:
                 raise HTTPException(409,'ux.stream_manifest_conflict')
@@ -679,8 +846,184 @@ class Studio:
                     (count,json.dumps(counts),int(bool(data.get('interrupted'))),room,session,guest))
         async with self.jobs:
             report=await asyncio.to_thread(self.build,room,guest,session)
+        # Persist only a completed, assembled guest WAV; the separate worker handles network I/O.
+        self.enqueue_transcription(room,guest,session)
         await self.a["_broadcast_host_status"](room)
         return dict(ok=True,finalized=True,report=report)
+
+    def enqueue_transcription(self,room,guest,session):
+        wav=self.dest(room,guest,session)/"full.wav"
+        if not wav.is_file() or wav.is_symlink() or wav.stat().st_size<=44:
+            raise RuntimeError("Finalized full.wav is missing or invalid; transcription was not queued")
+        now = time.time()
+        with self.lock, self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            tracks = c.execute('SELECT guest,meta,finalized FROM tracks WHERE room=? AND session=? ORDER BY guest',
+                               (room,session)).fetchall()
+            speakers = {t['guest']: tr.track_name(t['meta'],t['guest']) for t in tracks}
+            if tr.source_mode(c,room,session) == tr.MIX:
+                if not tracks or any(not t['finalized'] for t in tracks):
+                    return  # Last finalization (including recovery) queues the complete mix.
+                key, inputs, speaker = tr.MIX, list(speakers), None
+            else:
+                key, inputs, speaker = guest, [guest], speakers.get(guest)
+            c.execute("""INSERT OR IGNORE INTO transcriptions
+                      (room,session,guest,status,model,created,updated,inputs,speaker)
+                      VALUES(?,?,?,'pending',?,?,?,?,?)""",
+                      (room,session,key,self.whisper_model,now,now,json.dumps(inputs),speaker))
+
+    def claim_transcription(self):
+        now=time.time()
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row=c.execute("SELECT room,session,guest,model,attempts,inputs,created FROM transcriptions WHERE status='pending' AND next_attempt<=? ORDER BY created LIMIT 1",
+                          (now,)).fetchone()
+            if not row:
+                return None
+            c.execute("UPDATE transcriptions SET status='processing',attempts=attempts+1,error=NULL,progress_percent=NULL,eta_seconds=NULL,updated=? WHERE room=? AND session=? AND guest=? AND status='pending'",
+                      (now,row['room'],row['session'],row['guest']))
+            return dict(dict(row), attempts=row['attempts']+1)
+
+    def transcribe_wav(self,job):
+        inputs = json.loads(job['inputs']) if job.get('inputs') else [job['guest']]
+        paths = [self.dest(job['room'],g,job['session'])/'full.wav' for g in inputs]
+        with tr.whisper_audio(self.a['FFMPEG'],paths) as wav:
+            self.upload_speech(job,wav)
+
+    def upload_speech(self,job,wav):
+        parsed=urlsplit(self.whisper_url)
+        if parsed.scheme not in ("http","https") or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise RuntimeError("WHISPER_SPRING_URL must be an HTTP(S) base URL without credentials, query or fragment")
+        target=(parsed.path.rstrip("/")+"/api/transcription") or "/api/transcription"
+        boundary="----OpenPodcast"+secrets.token_hex(18)
+        head=(f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"full.wav\"\r\n"
+              "Content-Type: audio/wav\r\n\r\n").encode("ascii")
+        tail=(f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{job['model']}"
+              f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"responseFormat\"\r\n\r\njson"
+              f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"stream\"\r\n\r\ntrue"
+              f"\r\n--{boundary}--\r\n").encode("ascii")
+        length=len(head)+wav.stat().st_size+len(tail)
+        def body():
+            yield head
+            with wav.open("rb") as source:
+                for block in iter(lambda:source.read(1024*1024),b""):
+                    yield block
+            yield tail
+        connection_cls=http.client.HTTPSConnection if parsed.scheme=="https" else http.client.HTTPConnection
+        conn=connection_cls(parsed.hostname,parsed.port,timeout=self.whisper_timeout)
+        try:
+            conn.request("POST",target,body=body(),headers={
+                "Accept":"text/event-stream, application/json",
+                "Content-Type":f"multipart/form-data; boundary={boundary}",
+                "Content-Length":str(length),
+                "Connection":"close",
+            })
+            response=conn.getresponse()
+            def update(value):
+                # Commit immediately; never hold a DB transaction across network reads.
+                with self.db() as c:
+                    changed=c.execute("""UPDATE transcriptions SET progress_percent=?,updated=?
+                        WHERE room=? AND session=? AND guest=? AND created=? AND attempts=?
+                        AND status='processing'""",(value,time.time(),job['room'],job['session'],
+                        job['guest'],job['created'],job['attempts'])).rowcount
+                    if not changed:
+                        raise RuntimeError('Whisper Spring: obsolete transcription attempt')
+            result=tr.read_speech(response,update)
+            if not isinstance(result,dict) or not isinstance(result.get("text"),str) or not isinstance(result.get("segments"),list):
+                raise RuntimeError("Whisper Spring returned JSON without a text string and segments array")
+            if not all(isinstance(part,dict) for part in result['segments']):
+                raise RuntimeError('Whisper Spring returned invalid segments')
+            extra = tr.metrics(result)
+            with self.db() as c:
+                c.execute("""UPDATE transcriptions SET status='completed',text=?,segments=?,error=NULL,
+                    next_attempt=0,updated=?,progress_percent=?,eta_seconds=?
+                    WHERE room=? AND session=? AND guest=? AND created=? AND attempts=? AND status='processing'""",
+                    (result['text'],json.dumps(result['segments'],ensure_ascii=False,allow_nan=False),time.time(),
+                     extra.get('progress_percent'),extra.get('eta_seconds'),job['room'],job['session'],job['guest'],job['created'],job['attempts']))
+        finally:
+            conn.close()
+
+    def transcribe_job(self,job):
+        try:
+            self.transcribe_wav(job)
+        except Exception as exc:
+            now=time.time()
+            attempts=int(job.get("attempts",1))
+            retry=attempts<3
+            delay=min(60,10*(2**max(0,attempts-1)))
+            message=(str(exc) or exc.__class__.__name__)[:1000]
+            if not isinstance(exc, RuntimeError):
+                message = 'Whisper Spring: ' + message
+            with self.db() as c:
+                c.execute("UPDATE transcriptions SET status=?,error=?,next_attempt=?,progress_percent=NULL,eta_seconds=NULL,updated=? WHERE room=? AND session=? AND guest=? AND created=? AND attempts=? AND status='processing'",
+                          ("pending" if retry else "failed",message,now+delay if retry else 0,now,job["room"],job["session"],job["guest"],job["created"],attempts))
+
+    async def transcription_worker(self):
+        while True:
+            try:
+                job=self.claim_transcription()
+                if job:
+                    await asyncio.to_thread(self.transcribe_job,job)
+                    continue
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self.a["_error_record"]("studio","Transcription worker failed; inspect Whisper Spring connectivity")
+            await asyncio.sleep(2)
+
+    def transcript_list(self,room:str,session:str,request:Request):
+        role = self.role(request)
+        self.require_session(room,session)
+        with self.db() as c:
+            c.execute('BEGIN')
+            info = tr.snapshot(c,room,session)
+        if role != 'admin':
+            for item in info['entries']:
+                item.pop('error',None)
+        return JSONResponse(info,headers={'Cache-Control':'private, no-store'})
+
+    def transcription_get(self,room,guest,session,request: Request):
+        role = self.role(request)
+        self.ident(room,guest,session)
+        self.require_session(room,session)
+        if guest=='combined':
+            with self.db() as c:
+                c.execute('BEGIN')
+                result=tr.combine(tr.snapshot(c,room,session,True))
+            if result is None:raise HTTPException(409,'ux.tr_no_timing')
+            self.audit(role,'transcription.view',f'{room}/{session}')
+            return JSONResponse(result,headers={'Cache-Control':'private, no-store'})
+        with self.db() as c:
+            row=c.execute('SELECT * FROM transcriptions WHERE room=? AND guest=? AND session=?',
+                          (room,guest,session)).fetchone()
+        if not row:
+            raise HTTPException(404,'Transcription not found')
+        self.audit(role,'transcription.view',f'{room}/{guest}/{session}')
+        result=tr.projection(dict(row),True)
+        if result['status']=='completed':
+            formatted=tr.combine(dict(room=room,mode=result['mode'],entries=[result]))
+            if formatted:result.update(formatted)
+        if role != 'admin':
+            result.pop('error',None)
+        return JSONResponse(result,headers={'Cache-Control':'private, no-store'})
+
+    async def transcription_retry(self,room,guest,session,request: Request):
+        role=self.role(request,True)
+        self.ident(room,guest,session)
+        self.require_session(room,session)
+        now=time.time()
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row=c.execute("SELECT status FROM transcriptions WHERE room=? AND guest=? AND session=?",
+                          (room,guest,session)).fetchone()
+            if not row:
+                raise HTTPException(404,"Transcription not found")
+            if row["status"]!="failed":
+                raise HTTPException(409,"Only failed transcriptions can be retried")
+            c.execute("UPDATE transcriptions SET status='pending',attempts=0,next_attempt=0,error=NULL,progress_percent=NULL,eta_seconds=NULL,updated=? WHERE room=? AND guest=? AND session=?",
+                      (now,room,guest,session))
+        self.audit(role,"transcription.retry",f"{room}/{guest}/{session}")
+        return {"ok":True}
 
     async def telemetry(self,room,guest,session,request: Request):
         t=self.guest(request,room,guest)
@@ -694,15 +1037,43 @@ class Studio:
             c.execute("UPDATE tracks SET telemetry=? WHERE room=? AND session=? AND guest=?",(json.dumps(clean),room,session,guest))
         return {"ok":True}
 
+    def validate_categories(self, cats, minimum=1):
+        if not isinstance(cats,list) or not minimum <= len(cats) <= 30:
+            raise HTTPException(422, 'ux.category_invalid')
+        result = {}
+        for cat in cats:
+            if not isinstance(cat,dict):
+                raise HTTPException(422,'ux.category_invalid')
+            key, label, color = (cat.get(k) for k in ('id','label','color'))
+            if (isinstance(key,bool) or not isinstance(key,int) or not 1<=key<=9007199254740991 or key in result or
+                not isinstance(label,str) or not 1 <= len(label.strip()) <= 100 or
+                not isinstance(color,str) or not re.fullmatch(r'#[a-fA-F0-9]{6}',color)):
+                raise HTTPException(422,'ux.category_invalid')
+            result[key] = dict(id=key,label=label.strip(),color=color)
+        return list(result.values())
+
+    def categories(self, room):
+        preset = self.a['_room_preset'](room) or {}
+        overrides = preset.get('marker_categories',[])
+        return list({item['id']:item for item in self.config['marker_categories'] + overrides}.values())
+
     def markers(self,room,session):
         rows=self.a["_marker_list"](room,session)
         with self.db() as c:
             extra={}
             for start in range(0, len(rows), 500):
-                ids = [r["id"] for r in rows[start:start+500]]
+                ids = [str(r["id"]) for r in rows[start:start+500]]
                 sql = "SELECT * FROM marker_extra WHERE id IN (" + ",".join("?" for _ in ids) + ")"
-                extra.update((r["id"],dict(r)) for r in c.execute(sql, ids))
-        return [dict(r,**{k:v for k,v in extra.get(r["id"],{}).items() if k!="id"}) for r in rows]
+                extra.update((str(r["id"]),dict(r)) for r in c.execute(sql, ids))
+        category_labels={item['id']:item.get('label','Marker') for item in self.categories(room)}
+        result=[]
+        for row in rows:
+            item=dict(row)
+            if isinstance(item.get('kind'),str) and item['kind'].isdigit():item['kind']=int(item['kind'])
+            item['kind_label']=category_labels.get(item.get('kind'),'Marker')
+            item.update({k:v for k,v in extra.get(str(row['id']),{}).items() if k!='id'})
+            result.append(item)
+        return result
 
     def editor_catalog(self, room: str, request: Request):
         self.role(request)
@@ -739,8 +1110,21 @@ class Studio:
     def editor_data(self, room: str, session: str, request: Request):
         self.role(request)
         duration = self.editor_duration(room, session)
+        tracks=[]
+        with self.db() as c:
+            rows=c.execute('SELECT guest,meta,finalized FROM tracks WHERE room=? AND session=? ORDER BY guest',(room,session)).fetchall()
+        for row in rows:
+            path=self.dest(room,row['guest'],session)/'full.wav'
+            if row['finalized'] and path.is_file() and not path.is_symlink():
+                meta=json.loads(row['meta'] or '{}')
+                locale=self.a['_global_locale']()
+                fallback=self.a['_load_locale'](locale).get('host',{}).get('status_guest','Guest')
+                tracks.append({'guest':row['guest'],'display_name':tr.track_name(meta,row['guest']) or fallback})
         return dict(ok=True, duration_ms=duration, markers=self.markers(room, session),
-                    categories=self.config["marker_categories"])
+                    categories=self.categories(room), sharing=bool(self.config.get('share_links_enabled')),
+                    share_tracks=tracks, providers={
+                      'dropbox':bool(self.config['transfer_provider']=='dropbox' and os.getenv('DROPBOX_ACCESS_TOKEN')),
+                      'google_drive':bool(self.config['transfer_provider']=='google_drive' and os.getenv('GOOGLE_DRIVE_ACCESS_TOKEN'))})
 
     def edit_timeline(self, room, session, method, p, role):
         with self.lock:
@@ -752,12 +1136,13 @@ class Studio:
                 raise HTTPException(422, "ux.editor_range")
             if method == "POST":
                 kind = p.get("kind")
-                if not isinstance(kind, str) or kind not in self.a["MARKER_KINDS"]:
+                if isinstance(kind,str) and kind.isdigit():kind=int(kind)
+                if isinstance(kind,bool) or not isinstance(kind,int) or kind not in {x['id'] for x in self.categories(room)}:
                     raise HTTPException(422, "ux.editor_kind_error")
                 mid = self.a["_marker_create"](room, session, kind, offset, note)["id"]
             else:
                 mid = p.get("id")
-                if not isinstance(mid, str) or self.marker_locked(mid):
+                if isinstance(mid,bool) or not isinstance(mid,int) or mid < 1 or self.marker_locked(mid):
                     raise HTTPException(423, "ux.editor_locked")
                 with self.a["_DB_LOCK"], self.a["_db_conn"]() as c:
                     # Optimistic concurrency: a stale tab must not undo someone else's edit.
@@ -775,7 +1160,7 @@ class Studio:
                 if method == "DELETE":
                     with self.db() as c:
                         c.execute("DELETE FROM marker_extra WHERE id=?", (mid,))
-            self.audit(role, "timeline." + method.lower(), mid)
+            self.audit(role, "timeline." + method.lower(), str(mid))
             return dict(ok=True, id=mid, markers=self.markers(room, session))
 
     def apply_timeline_markers_to_wavs(self, room: str, session: str):
@@ -824,6 +1209,8 @@ class Studio:
 
     async def marker_edit(self,id_,request: Request):
         role=self.role(request)
+        if not isinstance(id_,str) or not id_.isdigit() or int(id_)<1:raise HTTPException(404,'Marker not found')
+        id_=int(id_)
         p=await self.payload(request)
         with self.a["_db_conn"]() as c:
             m=c.execute("SELECT * FROM markers WHERE id=?",(id_,)).fetchone()
@@ -843,7 +1230,7 @@ class Studio:
             if not re.fullmatch(r"#[0-9a-fA-F]{6}",str(value["color"])):
                 raise HTTPException(422,"Invalid marker color")
             c.execute("INSERT OR REPLACE INTO marker_extra VALUES(?,?,?,?,?)",(id_,value["label"],value["color"],int(bool(value["locked"])),int(bool(value["approved"]))))
-        self.audit(role,"marker.edit",id_)
+        self.audit(role,"marker.edit",str(id_))
         return {"ok":True}
 
     def marker_export_bytes(self,room,session,fmt):
@@ -856,10 +1243,10 @@ class Studio:
                 v=str(v)
                 return "'"+v if v.startswith(("=","+","-","@","\t","\r")) else v
             for m in rows:
-                w.writerow([m["offset_ms"],cell(m["kind"]),cell(m.get("label","")),cell(m.get("note","")),m.get("color",""),bool(m.get("approved"))])
+                w.writerow([m["offset_ms"],cell(m.get("kind_label") or m["kind"]),cell(m.get("label","")),cell(m.get("note","")),m.get("color",""),bool(m.get("approved"))])
             return ("\ufeff"+s.getvalue()).encode(),"text/csv"
         if fmt=="audacity":
-            return "".join(f"{m['offset_ms']/1000:.3f}\t{m['offset_ms']/1000:.3f}\t{str(m.get('label') or m.get('note') or m['kind']).replace(chr(10),' ').replace(chr(9),' ')}\n" for m in rows).encode(),"text/plain"
+            return "".join(f"{m['offset_ms']/1000:.3f}\t{m['offset_ms']/1000:.3f}\t{str(m.get('label') or m.get('note') or m.get('kind_label') or m['kind']).replace(chr(10),' ').replace(chr(9),' ')}\n" for m in rows).encode(),"text/plain"
         if fmt=="chapters":
             def esc(s):
                 return re.sub(r"([\\=;#])",r"\\\1",str(s)).replace("\n"," ")
@@ -870,7 +1257,7 @@ class Studio:
             for i,m in enumerate(rows):
                 stop=rows[i+1]["offset_ms"] if i+1<len(rows) else end
                 if stop>m["offset_ms"]:
-                    out.append(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={m['offset_ms']}\nEND={stop}\ntitle={esc(m.get('label') or m.get('note') or m['kind'])}\n")
+                    out.append(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={m['offset_ms']}\nEND={stop}\ntitle={esc(m.get('label') or m.get('note') or m.get('kind_label') or m['kind'])}\n")
             return "".join(out).encode(),"text/plain"
         raise HTTPException(422,"Unknown export format")
 
@@ -942,7 +1329,10 @@ class Studio:
                 for p,name in paths:
                     sums[name]=digest(p);z.write(p,name)
                 take["profile"]=json.loads(take["profile"])
-                contents={"metadata.json":json_bytes(take)}
+                with self.db() as c:
+                    c.execute('BEGIN')
+                    take['transcription'],contents=tr.archive(tr.snapshot(c,room,session,True))
+                contents['metadata.json']=json_bytes(take)
                 for fmt in ("json","csv","audacity","chapters"):
                     contents["markers."+fmt]=self.marker_export_bytes(room,session,fmt)[0]
                 mix=self.a["_ensure_session_mixdown"](room,session)
@@ -954,6 +1344,227 @@ class Studio:
             sha=digest(tmp)
             self.audit("admin","session.export",f"{room}/{session}",dict(sha256=sha,bytes=tmp.stat().st_size))
             return tmp,sha
+
+    async def external_archive(self,room,session,payload):
+        kind=payload.get('kind','session_zip')
+        if kind not in ('session_zip','tracks'):raise HTTPException(422,'ux.share_invalid')
+        export_dir=self.root/'exports';export_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
+        target=export_dir/('transfer-'+secrets.token_hex(12)+'.zip')
+        if kind=='session_zip':
+            source,_=await asyncio.to_thread(self.package,room,session)
+            try:shutil.copyfile(source,target)
+            except BaseException:target.unlink(missing_ok=True);raise
+            finally:source.unlink(missing_ok=True)
+            return target,f'{room}-session.zip'
+        files=payload.get('files')
+        if not isinstance(files,list) or not 1<=len(files)<=50:raise HTTPException(422,'ux.share_invalid')
+        selected=[]
+        for item in files:
+            if not isinstance(item,dict):raise HTTPException(422,'ux.share_invalid')
+            guest=item.get('guest');name=item.get('filename','full.wav')
+            if not isinstance(guest,str) or not IDENT.fullmatch(guest) or name!='full.wav':raise HTTPException(422,'ux.share_invalid')
+            track=self.track(room,guest,session)
+            if not track.get('finalized'):raise HTTPException(409,'ux.share_not_ready')
+            path=self.dest(room,guest,session)/'full.wav'
+            if path.is_symlink() or not path.is_file():raise HTTPException(409,'ux.share_not_ready')
+            meta=json.loads(track.get('meta') or '{}')
+            display=' '.join(str(meta.get('display_name') or '').split()) or 'Guest'
+            label=re.sub(r'[^\w .-]','_',display,flags=re.UNICODE).strip(' .')[:80] or 'Guest'
+            selected.append((path,label))
+        def write_zip():
+            used=set()
+            with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED,allowZip64=True) as z:
+                for path,label in selected:
+                    name=f'recordings/{room}-{label}.wav';n=2
+                    while name in used:name=f'recordings/{room}-{label} ({n}).wav';n+=1
+                    used.add(name);z.write(path,name)
+        try:await asyncio.to_thread(write_zip)
+        except BaseException:target.unlink(missing_ok=True);raise
+        return target,f'{room}-recordings.zip'
+
+    def upload_external(self,provider,path,filename):
+        import urllib.parse
+        token=os.getenv('DROPBOX_ACCESS_TOKEN' if provider=='dropbox' else 'GOOGLE_DRIVE_ACCESS_TOKEN','').strip()
+        if not token:raise HTTPException(503,'ux.provider_unconfigured')
+        size=Path(path).stat().st_size
+        if size>100*1024*1024:raise HTTPException(413,'ux.provider_file_too_large')
+        def send(conn,method,target,body,headers):
+            conn.request(method,target,body=body,headers=headers)
+            response=conn.getresponse();raw=response.read(2*1024*1024+1)
+            if len(raw)>2*1024*1024:raise HTTPException(502,'ux.provider_response_invalid')
+            if response.status<200 or response.status>=300:raise HTTPException(502,'ux.provider_upload_failed')
+            try:return json.loads(raw.decode('utf-8')) if raw else {}
+            except (UnicodeError,ValueError):raise HTTPException(502,'ux.provider_response_invalid') from None
+        def file_body(prefix=b'',suffix=b''):
+            yield prefix
+            with Path(path).open('rb') as source:
+                for block in iter(lambda:source.read(1024*1024),b''):yield block
+            yield suffix
+        try:
+            if provider=='dropbox':
+                remote=f'/OpenPodcast/{filename}'
+                arg=json.dumps({'path':remote,'mode':'add','autorename':True,'mute':True,'strict_conflict':False},separators=(',',':'))
+                conn=http.client.HTTPSConnection('content.dropboxapi.com',timeout=180)
+                try:
+                    body=file_body();result=send(conn,'POST','/2/files/upload',body,{
+                      'Authorization':'Bearer '+token,'Dropbox-API-Arg':arg,'Content-Type':'application/octet-stream',
+                      'Content-Length':str(size),'Connection':'close'})
+                finally:conn.close()
+                display_path=result.get('path_display')
+                if not isinstance(display_path,str):raise HTTPException(502,'ux.provider_response_invalid')
+                conn=http.client.HTTPSConnection('api.dropboxapi.com',timeout=30)
+                try:
+                    share_body=json.dumps({'path':display_path},separators=(',',':')).encode()
+                    shared=send(conn,'POST','/2/sharing/create_shared_link_with_settings',
+                      share_body,{'Authorization':'Bearer '+token,'Content-Type':'application/json',
+                      'Content-Length':str(len(share_body)),'Connection':'close'})
+                finally:conn.close()
+                url=shared.get('url')
+                if not isinstance(url,str) or not url.startswith('https://'):raise HTTPException(502,'ux.provider_response_invalid')
+                return url
+            if provider=='google_drive':
+                boundary='----OpenPodcast'+secrets.token_hex(16)
+                metadata=json.dumps({'name':filename,'mimeType':'application/zip'},separators=(',',':')).encode()
+                prefix=(f'--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'.encode()+metadata+
+                        f'\r\n--{boundary}\r\nContent-Type: application/zip\r\n\r\n'.encode())
+                suffix=f'\r\n--{boundary}--\r\n'.encode()
+                conn=http.client.HTTPSConnection('www.googleapis.com',timeout=180)
+                try:
+                    query=urllib.parse.urlencode({'uploadType':'multipart','fields':'id,name,webViewLink'})
+                    result=send(conn,'POST','/upload/drive/v3/files?'+query,file_body(prefix,suffix),{
+                      'Authorization':'Bearer '+token,'Content-Type':f'multipart/related; boundary={boundary}',
+                      'Content-Length':str(len(prefix)+size+len(suffix)),'Connection':'close'})
+                finally:conn.close()
+                file_id=result.get('id');url=result.get('webViewLink')
+                if not isinstance(file_id,str):raise HTTPException(502,'ux.provider_response_invalid')
+                # Explicit activation in Admin authorizes link-access for this export.
+                conn=http.client.HTTPSConnection('www.googleapis.com',timeout=30)
+                try:
+                    permission_body=json.dumps({'type':'anyone','role':'reader'},separators=(',',':')).encode()
+                    conn.request('POST','/drive/v3/files/'+urllib.parse.quote(file_id,safe='')+'/permissions',
+                      permission_body,{'Authorization':'Bearer '+token,'Content-Type':'application/json',
+                      'Content-Length':str(len(permission_body)),'Connection':'close'})
+                    response=conn.getresponse();raw=response.read(1024*1024+1)
+                    if response.status<200 or response.status>=300:raise HTTPException(502,'ux.provider_upload_failed')
+                finally:conn.close()
+                if not isinstance(url,str) or not url.startswith('https://'):raise HTTPException(502,'ux.provider_response_invalid')
+                return url
+        except HTTPException:raise
+        except (OSError,TimeoutError,http.client.HTTPException) as exc:
+            raise HTTPException(502,'ux.provider_upload_failed') from exc
+        raise HTTPException(422,'ux.provider_unconfigured')
+
+    async def provider_transfer(self,room,session,request: Request):
+        actor=self.role(request)
+        self.require_session(room,session)
+        if self.busy(room,session):raise HTTPException(409,'ux.editor_pending')
+        payload=await self.payload(request);provider=payload.get('provider')
+        if provider not in ('dropbox','google_drive'):raise HTTPException(422,'ux.provider_unconfigured')
+        if provider!=self.config['transfer_provider']:raise HTTPException(404,'ux.provider_disabled')
+        env_key='DROPBOX_ACCESS_TOKEN' if provider=='dropbox' else 'GOOGLE_DRIVE_ACCESS_TOKEN'
+        if not os.getenv(env_key):raise HTTPException(503,'ux.provider_unconfigured')
+        archive,filename=await self.external_archive(room,session,payload)
+        try:
+            if archive.stat().st_size>100*1024*1024:raise HTTPException(413,'ux.provider_file_too_large')
+            url=await asyncio.to_thread(self.upload_external,provider,archive,filename)
+            self.audit(actor,'provider.transfer',f'{room}/{session}',{'provider':provider,'bytes':archive.stat().st_size})
+            return {'ok':True,'provider':provider,'url':url,'filename':filename}
+        finally:archive.unlink(missing_ok=True)
+
+    async def create_share(self,room,session,request: Request):
+        actor=self.role(request)
+        self.require_session(room,session)
+        if not self.config.get('share_links_enabled'):
+            raise HTTPException(404,'ux.share_disabled')
+        if self.busy(room,session):
+            raise HTTPException(409,'ux.editor_pending')
+        payload=await self.payload(request)
+        kind=payload.get('kind','session_zip')
+        if kind not in ('session_zip','tracks'):
+            raise HTTPException(422,'ux.share_invalid')
+        share_id=secrets.token_hex(16)
+        token=secrets.token_urlsafe(32)
+        token_hash=hashlib.sha256(token.encode('ascii')).hexdigest()
+        directory=self.root/'shares'
+        directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+        if directory.is_symlink():raise HTTPException(500,'Share storage is unsafe')
+        archive=directory/(share_id+'.zip')
+        try:
+            if kind=='session_zip':
+                source, _ = await asyncio.to_thread(self.package,room,session)
+                try: shutil.copyfile(source,archive)
+                finally: source.unlink(missing_ok=True)
+                filename=f'{room}-session.zip'
+            else:
+                files=payload.get('files')
+                if not isinstance(files,list) or not 1<=len(files)<=50:
+                    raise HTTPException(422,'ux.share_invalid')
+                selected=[]
+                for item in files:
+                    if not isinstance(item,dict):raise HTTPException(422,'ux.share_invalid')
+                    guest=item.get('guest');name=item.get('filename','full.wav')
+                    if not isinstance(guest,str) or not IDENT.fullmatch(guest) or name!='full.wav':
+                        raise HTTPException(422,'ux.share_invalid')
+                    track=self.track(room,guest,session)
+                    if not track or not track.get('finalized'):
+                        raise HTTPException(409,'ux.share_not_ready')
+                    path=self.dest(room,guest,session)/'full.wav'
+                    if path.is_symlink() or not path.is_file():raise HTTPException(409,'ux.share_not_ready')
+                    meta=json.loads(track.get('meta') or '{}')
+                    label=' '.join(str(meta.get('display_name') or '').split()) or 'Gast'
+                    safe_label=re.sub(r'[^\w .-]','_',label,flags=re.UNICODE).strip(' .')[:80] or 'Gast'
+                    selected.append((guest,path,safe_label))
+                with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED,allowZip64=True) as z:
+                    used=set()
+                    for guest,path,label in selected:
+                        name=f'recordings/{label}.wav';n=2
+                        while name in used:
+                            name=f'recordings/{label} ({n}).wav';n+=1
+                        used.add(name);z.write(path,name)
+                filename=f'{room}-recordings.zip'
+            if archive.is_symlink() or not archive.is_file():raise OSError('Share archive not created')
+            expires=time.time()+int(self.config.get('share_link_ttl_hours',168))*3600
+            with self.db() as c:
+                c.execute('INSERT INTO share_links(id,token_hash,room,session,filename,created,expires,revoked) VALUES(?,?,?,?,?,?,?,0)',
+                          (share_id,token_hash,room,session,filename,time.time(),expires))
+            self.audit(actor,'share.create',f'{room}/{session}',{'kind':kind,'expires':int(expires)})
+            return {'ok':True,'share_id':share_id,'url':'/s/'+token,'expires':expires,'filename':filename}
+        except BaseException:
+            archive.unlink(missing_ok=True)
+            raise
+
+    def unlink_share_archive(self,share_id):
+        if not isinstance(share_id,str) or not re.fullmatch(r'[a-f0-9]{32}',share_id):return
+        directory=self.root/'shares'
+        if directory.is_symlink() or not directory.is_dir():return
+        path=directory/(share_id+'.zip')
+        if path.parent.resolve()==directory.resolve():path.unlink(missing_ok=True)
+
+    def public_share(self,token: str):
+        if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{40,64}',token):
+            raise HTTPException(404,'Share link unavailable')
+        digest_token=hashlib.sha256(token.encode('ascii')).hexdigest()
+        with self.db() as c:
+            row=c.execute('SELECT * FROM share_links WHERE token_hash=?',(digest_token,)).fetchone()
+        if not row or row['revoked'] or row['expires']<=time.time():
+            raise HTTPException(404,'Share link unavailable')
+        share_dir=self.root/'shares'
+        path=share_dir/(row['id']+'.zip')
+        if share_dir.is_symlink() or path.is_symlink() or not path.is_file() or path.parent.resolve()!=share_dir.resolve():
+            raise HTTPException(404,'Share link unavailable')
+        return FileResponse(path,filename=row['filename'],media_type='application/zip',headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+
+    async def revoke_share(self,room,session,share_id,request: Request):
+        actor=self.role(request)
+        self.ident(room,session)
+        if not isinstance(share_id,str) or not re.fullmatch(r'[a-f0-9]{32}',share_id):raise HTTPException(404,'Share not found')
+        with self.db() as c:
+            row=c.execute('SELECT * FROM share_links WHERE id=? AND room=? AND session=?',(share_id,room,session)).fetchone()
+            if not row:raise HTTPException(404,'Share not found')
+            c.execute('UPDATE share_links SET revoked=1 WHERE id=?',(share_id,))
+        self.unlink_share_archive(share_id)
+        self.audit(actor,'share.revoke',f'{room}/{session}',{'share_id':share_id})
+        return {'ok':True}
 
     async def export_session(self,room,session,request: Request):
         self.role(request,True)
@@ -976,6 +1587,10 @@ class Studio:
 
     def purge_take(self,room,session):
         self.ident(room,session)
+        with self.db() as c:
+            share_ids=[r['id'] for r in c.execute('SELECT id FROM share_links WHERE room=? AND session=?',(room,session))]
+            c.execute('DELETE FROM share_links WHERE room=? AND session=?',(room,session))
+        for share_id in share_ids:self.unlink_share_archive(share_id)
         root=self.uploads/room
         if root.is_symlink() or (self.root/'mixdowns'/room/session).resolve() != (self.root/'mixdowns'/room/session).absolute():
             raise OSError('Unsafe recording directory')
@@ -988,13 +1603,15 @@ class Studio:
         for file in (mix, mix.with_suffix('.ffmetadata'), mix.with_name('chapters.tmp.mp3')):
             file.unlink(missing_ok=True)
         with self.a["_db_conn"]() as c:
-            ids=[r[0] for r in c.execute("SELECT id FROM markers WHERE room=? AND session=?",(room,session))]
+            ids=[str(r[0]) for r in c.execute("SELECT id FROM markers WHERE room=? AND session=?",(room,session))]
             for table in ("markers","recording_sessions","guest_logs","clip_events"):
                 c.execute(f"DELETE FROM {table} WHERE room=? AND session=?",(room,session))
             c.commit()
         with self.db() as c:
             for id_ in ids:c.execute("DELETE FROM marker_extra WHERE id=?",(id_,))
             c.execute("DELETE FROM chunks WHERE room=? AND session=?",(room,session))
+            c.execute("DELETE FROM transcriptions WHERE room=? AND session=?",(room,session))
+            c.execute("DELETE FROM transcript_sources WHERE room=? AND session=?",(room,session))
             c.execute("DELETE FROM tracks WHERE room=? AND session=?",(room,session))
             c.execute("UPDATE takes SET title='',description='',episode='' WHERE room=? AND session=?",(room,session))
 
@@ -1038,7 +1655,7 @@ class Studio:
         cfg.update(p)
         if 'retention_days' not in p:
             cfg['retention_days'] = self.a['_cfg_get']('recording_days')
-        bounds=dict(retention_days=(0,3650),diagnostic_days=(1,365),max_guests=(1,100),max_duration_s=(60,86400),
+        bounds=dict(retention_days=(0,3650),diagnostic_days=(1,365),share_link_ttl_hours=(1,720),max_guests=(1,100),max_duration_s=(60,86400),
                     max_chunk_bytes=(65536,268435456),max_track_bytes=(1048576,1099511627776),min_free_bytes=(0,1099511627776),
                     requests_per_minute=(30,10000),token_requests_per_minute=(30,10000),admission_minutes=(5,43200))
         for k,(lo,hi) in bounds.items():cfg[k]=number(cfg[k],lo,hi,k)
@@ -1051,7 +1668,11 @@ class Studio:
             raise HTTPException(422,"ux.upload_invalid_settings") from None
         if cfg["upload_throttle_enabled"] and not cfg["pause_uploads_during_call"] and cfg["upload_min_kbps"]*1.25>cfg["upload_kbps"]:
             raise HTTPException(422,"ux.upload_invalid_threshold")
-        for k in ("collect_device_metadata","automatic_chapters"):
+        if cfg['transcription_mode'] not in ('tracks','mixdown'):
+            raise HTTPException(422,'Invalid transcription mode')
+        if cfg['transfer_provider'] not in ('off','dropbox','google_drive'):
+            raise HTTPException(422,'ux.provider_unconfigured')
+        for k in ("collect_device_metadata","automatic_chapters","show_markers","share_links_enabled"):
             if not isinstance(cfg[k],bool):raise HTTPException(422,f"{k}: boolean required")
         for k in ("consent_text","consent_text_en","privacy_policy","storage_region","backup_policy"):
             if not isinstance(cfg[k],str) or len(cfg[k])>12000:raise HTTPException(422,f"Invalid {k}")
@@ -1067,14 +1688,8 @@ class Studio:
             ids.add(pro['id'])
             if not isinstance(pro.get('name'),str) or not 1<=len(pro['name'])<=100:raise HTTPException(422,'ux.profile_invalid')
         if cfg["default_profile"] not in ids:raise HTTPException(422,"Unknown default profile")
-        cats=cfg["marker_categories"]
-        if not isinstance(cats,list) or not 1<=len(cats)<=30:raise HTTPException(422,"1..30 marker categories required")
-        seen=set()
-        for cat in cats:
-            self.ident(cat.get("id",""))
-            if cat["id"] in seen or not re.fullmatch(r"#[0-9a-fA-F]{6}",str(cat.get("color",""))):raise HTTPException(422,"Invalid category")
-            seen.add(cat["id"])
-            if not isinstance(cat.get("label"),str) or not 1<=len(cat["label"])<=100:raise HTTPException(422,"Invalid category label")
+        cats=self.validate_categories(cfg['marker_categories'])
+        cfg['marker_categories']=cats
         with self.lock,self.db() as c:
             if set(p)-upload_keys and any(r.get("rec_state") == "recording" for r in self.a["ROOMS"].values()):
                 raise HTTPException(409, "ux.recording_busy")
@@ -1224,11 +1839,15 @@ class Studio:
                     "FROM chunks ch LEFT JOIN tracks t "
                     "ON t.room=ch.room AND t.session=ch.session AND t.guest=ch.guest "
                     "WHERE COALESCE(t.finalized,0)=0")]
+                expired_shares=[r['id'] for r in c.execute('SELECT id FROM share_links WHERE expires<? OR revoked=1',(now,))]
+                c.execute('DELETE FROM share_links WHERE expires<? OR revoked=1',(now,))
             # Guest console logs are stored in tokens.db, not studio.sqlite3.
             if log_days:
                 with self.a["_DB_LOCK"], self.a["_db_conn"]() as c:
                     c.execute("DELETE FROM guest_logs WHERE received_at<?",(now-log_days*86400,))
                     c.commit()
+            for share_id in expired_shares:
+                self.unlink_share_archive(share_id)
             for room,s in deleted:
                 self.purge_take(room,s)
             for room,s in stale:
@@ -1388,6 +2007,11 @@ def install(api):
 
         with s.lock:
             result=original_trigger(room,action,issued_at,force)
+            if action=='start' and result.get('ok') and not result.get('duplicate'):
+                mode = s.config['transcription_mode']
+                sid = result['command']['session']
+                with s.db() as db:
+                    db.execute('INSERT OR IGNORE INTO transcript_sources VALUES(?,?,?)',(room,sid,mode))
         if result.get("ok"):
             cmd=result.get("command") or {}
             if cmd.get("session"):s.take(room,cmd["session"],create=True)
@@ -1401,13 +2025,20 @@ def install(api):
     app.add_api_route("/meta/{room}/{guest}/{session}",s.meta,methods=["POST"])
     app.add_api_route("/finish/{room}/{guest}/{session}",s.finish,methods=["POST"])
     app.add_api_route("/admin/session-export/{room}/{session}",s.export_session,methods=["GET"])
+    app.add_api_route("/s/{token}",s.public_share,methods=["GET"])
     prefix="/api/studio"
     routes=[("/editor/{room}",s.editor_catalog,["GET"]),
             ("/editor/{room}/{session}",s.editor_data,["GET"]),
             ("/editor/{room}/{session}",s.editor_write,["POST","PATCH","DELETE"]),
             ("/file/{room}/{guest}/{session}/{filename}",s.recording_file,["GET"]),("/join/{room}",s.join_guest,["POST"]),("/consent/{room}",s.consent,["POST"]),("/bootstrap/{room}",s.bootstrap,["GET"]),("/manifest/{room}/{guest}/{session}",s.manifest,["GET"]),
             ("/telemetry/{room}/{guest}/{session}",s.telemetry,["POST"]),("/sessions",s.overview,["GET"]),
+            ("/transcripts/{room}/{session}",s.transcript_list,["GET"]),
+            ("/transcription/{room}/{guest}/{session}",s.transcription_get,["GET"]),
+            ("/transcription/{room}/{guest}/{session}/retry",s.transcription_retry,["POST"]),
             ("/session/{room}/{session}",s.session_edit,["PATCH"]),("/session/{room}/{session}/{action}",s.action,["POST"]),
+            ("/share/{room}/{session}",s.create_share,["POST"]),
+            ("/share/{room}/{session}/{share_id}/revoke",s.revoke_share,["POST"]),
+            ("/transfer/{room}/{session}",s.provider_transfer,["POST"]),
             ("/markers/{room}/{session}/export",s.export_markers,["GET"]),("/marker/{id_}",s.marker_edit,["PATCH"]),
             ("/settings",s.settings_get,["GET"]),("/settings",s.settings_set,["PUT"]),
             ("/privacy-request/{id_}",s.privacy_resolve,["POST"]),
@@ -1422,10 +2053,12 @@ def install(api):
         if s.production and not s.origins:
             raise RuntimeError("Production requires explicit allowed origins")
         s.task=asyncio.create_task(s.maintenance())
+        s.transcription_task=asyncio.create_task(s.transcription_worker())
     async def shutdown():
-        if getattr(s,"task",None):
-            s.task.cancel()
-            try:await s.task
-            except asyncio.CancelledError:pass
+        for task in (getattr(s,"task",None),getattr(s,"transcription_task",None)):
+            if task:
+                task.cancel()
+                try:await task
+                except asyncio.CancelledError:pass
     api["_register_lifecycle"](startup, shutdown)
     return s

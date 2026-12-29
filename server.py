@@ -23,6 +23,8 @@ import tempfile
 import wave
 import zipfile
 import io
+import sys
+from importlib import metadata as importlib_metadata
 from contextlib import asynccontextmanager, contextmanager
 from html import escape as html_escape, unescape as html_unescape
 from html.parser import HTMLParser
@@ -70,6 +72,26 @@ def _check_deps():
 
 _check_deps()
 
+APP_VERSION = "1.1.0"
+_RUNTIME_DISTRIBUTIONS = (
+    ("FastAPI", "fastapi"),
+    ("Uvicorn", "uvicorn"),
+    ("WebSockets", "websockets"),
+    ("bcrypt", "bcrypt"),
+    ("itsdangerous", "itsdangerous"),
+    ("Authlib", "Authlib"),
+    ("argon2-cffi", "argon2-cffi"),
+    ("cryptography", "cryptography"),
+    ("httpx2", "httpx2"),
+    ("python-multipart", "python-multipart"),
+    ("python-dotenv", "python-dotenv"),
+)
+
+
+def _log_runtime_versions(version: str):
+    from startup import banner
+    print(banner(version, _RUNTIME_DISTRIBUTIONS), flush=True)
+
 # ---------------------------------------------------------------------------
 # Konfiguration
 # ---------------------------------------------------------------------------
@@ -86,7 +108,7 @@ COOKIE_NAME = "ps_session"  # Use a dedicated application origin.
 
 
 # Identity store: migrations, permissions and revocable sessions are centralized.
-from auth_store import AuthStore
+from auth.auth_store import AuthStore
 
 
 # ---------------------------------------------------------------------------
@@ -261,12 +283,14 @@ def _cfg_get(key: str):
 
 
 def _normalise_locale(value: str) -> str:
-    value = str(value or DEFAULT_LOCALE).lower().replace('_', '-')
-    code = value.split('-', 1)[0]
-    if not re.fullmatch(r"[a-z]{2,3}", code):
+    value = str(value or DEFAULT_LOCALE).strip().lower().replace('_', '-')
+    if not re.fullmatch(r"[a-z]{2,3}(?:-[a-z0-9]{2,8})?", value):
         return DEFAULT_LOCALE
-    candidate = LOCALE_DIR / f"{code}.json"
-    return code if candidate.is_file() else DEFAULT_LOCALE
+    exact = LOCALE_DIR / f"{value}.json"
+    if exact.is_file():
+        return value
+    base = value.split('-', 1)[0]
+    return base if (LOCALE_DIR / f"{base}.json").is_file() else DEFAULT_LOCALE
 
 
 def _available_locales() -> list[dict]:
@@ -296,7 +320,8 @@ def _global_locale() -> str:
 
 def _room_locale(room: str) -> str:
     overrides = _cfg_get("room_locales") or {}
-    return _normalise_locale(overrides.get(room) or _global_locale())
+    preset = _room_preset(room) or {}
+    return _normalise_locale(preset.get('locale') or overrides.get(room) or _global_locale())
 
 SAFE = re.compile(r"^[a-zA-Z0-9_-]+$")
 # Dateinamen verwalteter Branding-Assets (kein Pfad, keine Traversal-Zeichen).
@@ -393,10 +418,10 @@ def _init_db():
         # Marker-Tabelle: Zeitmarken die der Host waehrend der Aufnahme setzt.
         conn.execute("""
             CREATE TABLE IF NOT EXISTS markers (
-                id          TEXT PRIMARY KEY,    -- kurze ID
+                id          INTEGER PRIMARY KEY AUTOINCREMENT, -- interne numerische Kennung
                 room        TEXT NOT NULL,
                 session     TEXT NOT NULL DEFAULT '',
-                kind        TEXT NOT NULL,        -- 'ad' | 'cut_in' | 'cut_out'
+                kind        INTEGER NOT NULL,     -- internal numeric marker-category ID
                 created_at  REAL NOT NULL,        -- Server-Zeit (epoch, s)
                 offset_ms   INTEGER NOT NULL DEFAULT 0,  -- ms seit Aufnahmestart
                 note        TEXT NOT NULL DEFAULT ''
@@ -605,7 +630,7 @@ def _guest_logs_delete_room(room: str) -> None:
 
 # Marker-Operationen -------------------------------------------------------
 
-MARKER_KINDS = {"ad", "cut_in", "cut_out"}
+MARKER_KINDS = {1, 2, 3}
 
 
 def _new_session_id() -> str:
@@ -707,16 +732,15 @@ def _recording_catalog(room: str) -> list[dict]:
                   key=lambda x: (x["created_at"], x["number"]), reverse=True)
 
 
-def _marker_create(room: str, session: str, kind: str,
+def _marker_create(room: str, session: str, kind: int,
                    offset_ms: int = 0, note: str = "") -> dict:
-    marker_id = secrets.token_hex(4)
-    now       = time.time()
+    now = time.time()
     with _DB_LOCK, _db_conn() as conn:
-        conn.execute(
-            "INSERT INTO markers (id, room, session, kind, created_at, offset_ms, note) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (marker_id, room, session, kind, now, int(offset_ms), note[:200]),
+        cur = conn.execute(
+            "INSERT INTO markers (room, session, kind, created_at, offset_ms, note) VALUES (?, ?, ?, ?, ?, ?)",
+            (room, session, kind, now, int(offset_ms), note[:200]),
         )
+        marker_id = int(cur.lastrowid)
         conn.commit()
     return {"id": marker_id, "room": room, "session": session, "kind": kind,
             "created_at": now, "offset_ms": int(offset_ms), "note": note[:200]}
@@ -731,7 +755,12 @@ def _marker_list(room: str, session: str | None = None) -> list[dict]:
         else:
             rows = conn.execute(
                 "SELECT * FROM markers WHERE room=? ORDER BY created_at DESC", (room,)).fetchall()
-    return [dict(r) for r in rows]
+    result=[]
+    for row in rows:
+        item=dict(row)
+        if isinstance(item.get('kind'),str) and item['kind'].isdigit():item['kind']=int(item['kind'])
+        result.append(item)
+    return result
 
 
 def _visible_session(r, now_ms):
@@ -744,7 +773,8 @@ def _visible_session(r, now_ms):
 
 def _live_marker(room, payload):
     kind = payload.get("kind")
-    if not isinstance(kind, str) or kind not in MARKER_KINDS:
+    if isinstance(kind,str) and kind.isdigit():kind=int(kind)
+    if isinstance(kind,bool) or not isinstance(kind,int) or kind not in {x['id'] for x in STUDIO.categories(room)}:
         raise HTTPException(422, "ux.editor_kind_error")
     # Serialize the session check and insert with START/STOP. Never use a
     # client-supplied time or silently attach a stale click to the next take.
@@ -881,7 +911,7 @@ def _wav_add_markers(wav_path: Path, markers: list[dict]):
             offset_ms = max(0, int(marker.get("offset_ms") or 0))
             sample_offset = min(frames, int(round(offset_ms * sample_rate / 1000.0)))
             cue_entries.append(struct.pack("<II4sIII", cue_id, sample_offset, b"data", 0, 0, sample_offset))
-            kind = str(marker.get("kind") or "")[:40]
+            kind = str(marker.get("kind_label") or marker.get("kind") or "")[:40]
             note = str(marker.get("note") or "")[:200]
             label = (kind + (": " if note else "") + note).strip() or kind or "marker"
             label_payload = struct.pack("<I", cue_id) + label.encode("utf-8", errors="replace") + b"\0"
@@ -1671,6 +1701,7 @@ def _build_status(room: str) -> dict:
             row["clip_last_dbfs"] = float(info.get("clip_last_dbfs", 0.0) or 0.0)
             row["clip_last_ts"]   = float(info.get("clip_last_ts", 0.0) or 0.0)
             row["peak"]           = float(info.get("peak", 0.0) or 0.0)
+            row["mic_self_result"]      = info.get("mic_self_result")
             row["mic_pending"]          = bool(info.get("mic_cmd"))
             row["mic_last_result"]      = info.get("mic_last_result")
             row["connection"]         = conn
@@ -1692,7 +1723,9 @@ def _build_status(room: str) -> dict:
         "ready_count": sum(1 for g in guests
                            if (g.get("ready") or {}).get("tech_ready")),
         "markers": markers, "session": cur_session,
-        "marker_categories": STUDIO.config["marker_categories"],
+        "marker_categories": STUDIO.categories(room),
+        "show_markers": STUDIO.config['show_markers'],
+
         # Roadmap 5: Wer steuert diesen Raum gerade?
         "lock": _lock_public(_lock_get(room)),
         "guardrails": {
@@ -1719,6 +1752,7 @@ def _register_lifecycle(startup, shutdown):
 
 @asynccontextmanager
 async def _app_lifespan(app):
+    _log_runtime_versions(app.version)
     started = []
     try:
         for handler in _LIFESPAN_STARTUP:
@@ -1730,7 +1764,7 @@ async def _app_lifespan(app):
             await _LIFESPAN_SHUTDOWN[_LIFESPAN_STARTUP.index(handler)]()
 
 
-app = FastAPI(title="Open Podcast", version="1.0.4", lifespan=_app_lifespan)
+app = FastAPI(title="Open Podcast", version=APP_VERSION, lifespan=_app_lifespan)
 
 
 # ── Login / Logout ──────────────────────────────────────────────────────────
@@ -2313,7 +2347,7 @@ def _script_json(value) -> str:
     return json_dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
-def _branding_head(room: str | None = None, request: Request | None = None) -> str:
+def _branding_head(room: str | None = None, request: Request | None = None, guest_page: bool = False) -> str:
     """Baut den <head>-Block: Theme-Variablen, Titel-Suffix, Favicon, JSON."""
     cfg = _cfg_load()
     tok = _theme_tokens(cfg)
@@ -2331,7 +2365,7 @@ def _branding_head(room: str | None = None, request: Request | None = None) -> s
             room_over = preset
             if preset.get("name"):
                 name = str(preset["name"])[:60]
-            if preset.get("logo"):
+            if guest_page and preset.get("logo"):
                 logo = str(preset["logo"])
             p_cfg = {
                 "brand_preset": "dark" if preset.get("appearance") == "light" else "default",
@@ -2340,7 +2374,7 @@ def _branding_head(room: str | None = None, request: Request | None = None) -> s
                 "brand_text": preset.get("text") or ("#15171b" if preset.get("appearance") == "light" else "#e8eaed"),
                 "brand_on_brand": preset.get("on_brand") or "",
             }
-            tok = _theme_tokens(p_cfg)
+            if guest_page: tok = _theme_tokens(p_cfg)
 
     css = (
         '<style id="brand-vars">:root{'
@@ -2522,17 +2556,18 @@ def _render_page(filename: str, status_code: int = 200, room: str | None = None,
     Default-Werte im Seiten-CSS (gleiche Spezifitaet -> letzte Regel gewinnt)
     und die Farben stimmen bereits beim ersten Paint.
     """
-    path = BASE / filename
+    path = BASE / "ui-dist" / filename
     try:
         html = path.read_text(encoding="utf-8")
     except OSError:
         raise HTTPException(404, "Seite nicht gefunden")
 
     global_locale = _global_locale()
-    page_locale = _room_locale(room) if room else global_locale
+    guest_page = filename == "recorder.html"
+    page_locale = _room_locale(room) if room and guest_page else global_locale
     locale_data = _load_locale(page_locale)
     html = _localize_html(html, page_locale, locale_data)
-    block = _branding_head(room, request)
+    block = _branding_head(room, request, guest_page=guest_page)
     locale_bootstrap = r"""
 <style id="a11y-base">
 /* Punkt 6: sichtbare Tastatur-Fokuszustaende auf allen Seiten.
@@ -3051,10 +3086,8 @@ def _share_response(request, preset_id=''):
                        brand_text=preset.get('text'), brand_on_brand=preset.get('on_brand'),
                        brand_preset='dark' if preset.get('appearance') == 'light' else 'default')
     colors = _theme_tokens(palette)
-    page=f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title><meta name="description" content="{description}">{meta}
-<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:{colors['bg']};color:{colors['text']};font:16px/1.5 system-ui,sans-serif}}main{{width:min(92vw,680px);padding:30px;box-sizing:border-box;border:1px solid {colors['border']};border-radius:18px;background:{colors['panel']}}}.preview-image{{display:block;width:100%;aspect-ratio:1200/630;object-fit:cover;border-radius:10px;margin-bottom:22px}}h1{{font-size:clamp(1.6rem,4vw,2.4rem);line-height:1.15;margin:0 0 12px}}p{{color:{colors['text']}}}a{{display:inline-block;margin-top:12px;padding:12px 20px;border-radius:8px;background:{colors['brand']};color:{colors['brand_on']};text-decoration:none;font-weight:650}}a:focus-visible{{outline:3px solid white;outline-offset:3px}}</style></head>
-<body><main>{image_html}<h1>{title}</h1><p>{description}</p><p>{name}</p><a href="/login">Open the studio</a></main></body></html>'''
+    page = (BASE / 'ui-dist' / 'share.html').read_text(encoding='utf-8').format(
+        title=title, description=description, meta=meta, colors=colors, image_html=image_html, name=name)
     return HTMLResponse(page,headers={"Cache-Control":"public, max-age=300","Referrer-Policy":"no-referrer"})
 
 
@@ -3212,6 +3245,12 @@ def admin_branding_reset(_role=Depends(require_admin)):
     cfg["brand_on_brand"] = ""
     _cfg_save(cfg)
     return {"ok": True, "theme": _theme_tokens(cfg)}
+
+
+@app.get("/admin/runtime-info")
+def admin_runtime_info(_role=Depends(require_admin)):
+    """Return the version actually running in this server process."""
+    return JSONResponse({"version": app.version}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/admin.html")
@@ -3964,7 +4003,12 @@ async def admin_config_set(request: Request, _auth=Depends(require_admin)):
             def col(key, fallback):
                 val = str(raw.get(key) or "").strip()
                 return val if _hex_parse(val) else fallback
+            code = raw.get('locale',old.get('locale',''))
+            if code and code not in [item['code'] for item in _available_locales()]:
+                raise HTTPException(422,'Invalid room locale')
+            categories = STUDIO.validate_categories(raw.get('marker_categories',old.get('marker_categories',[])),0)
             presets.append({
+                'locale':code or '', 'marker_categories':categories,
                 "id": pid, "name": name,
                 "appearance": "light" if raw.get("appearance") == "light" else "dark",
                 "brand_color": col("brand_color", "#30a46c"),
@@ -4274,7 +4318,10 @@ def _live_admin(request: Request):
 
 @app.get('/admin/live-rooms')
 def admin_live_rooms(_role=Depends(_live_admin)):
-    return _live_rooms_snapshot()
+    from transcription import dashboard
+    with STUDIO.db() as db:
+        live=dashboard(db,'active')
+    return {**_live_rooms_snapshot(), 'transcriptions':live}
 
 
 @app.get("/admin/diagnostics")
@@ -4290,7 +4337,11 @@ def admin_diagnostics(_role=Depends(require_admin), errors: int = 30):
 
     # Ableitung eines Gesamtzustands. "warn" statt "ok", sobald etwas
     # Aufmerksamkeit braucht -- der Admin soll nicht Zahlen vergleichen muessen.
-    recent_errors = _errors_recent(limit=max(1, min(int(errors or 30), 100)))
+    from transcription import dashboard
+    limit=max(1, min(int(errors or 30), 100))
+    with STUDIO.db() as db:
+        failures=dashboard(db,'failed',limit)
+    recent_errors=sorted(_errors_recent(limit=limit)+failures,key=lambda e:e['ts'],reverse=True)[:limit]
     problems = []
     if backlog["count"]:
         problems.append(f"{backlog['count']} Session(s) ohne fertige WAV")
@@ -4611,6 +4662,7 @@ def admin_room_guests(room, _role=Depends(require_admin)):
             # Sprint 2: Mic-Inventar + aktuelles Geraet + Wechsel-Status.
             row["mic_devices"]          = info.get("mic_devices", [])
             row["current_mic_deviceId"] = info.get("current_mic_deviceId", "")
+            row["mic_self_result"]      = info.get("mic_self_result")
             row["mic_pending"]          = bool(info.get("mic_cmd"))
             row["mic_last_result"]      = info.get("mic_last_result")
             row["connection"]         = conn
@@ -4742,16 +4794,35 @@ def sessions(role=Depends(require_auth)):
 
     # Admins see persisted quality results, including older finalized takes.
     reports = {}
+    transcriptions = {}
+    names = {}
     if role == "admin":
         with STUDIO.db() as c:
+            from transcription import track_name
+            for track in c.execute('SELECT room,guest,session,meta FROM tracks'):
+                name = track_name(track['meta'],track['guest'])
+                if name and name != track['guest']:
+                    names[track['room'],track['guest'],track['session']] = name
             for track in c.execute("SELECT room,guest,session,report FROM tracks WHERE report IS NOT NULL"):
                 report = json.loads(track["report"])
                 reports[(track["room"],track["guest"],track["session"])] = {
                     k: report[k] for k in ("status","warnings","expected_duration_s","raw_duration_s","duration_s",
                         "start_deviation_s","end_deviation_s","duration_tolerance_s","start_tolerance_s","streams","files","video_audio_delta_s","flac_sample_identical") if k in report}
                 reports[(track["room"],track["guest"],track["session"])]["telemetry"] = {"events":report.get("telemetry",{}).get("events",[])}
+            from transcription import projection
+            for item in c.execute('SELECT room,guest,session,status,model,error,attempts,updated,speaker,progress_percent,eta_seconds FROM transcriptions'):
+                key=(item['room'],item['guest'],item['session'])
+                info=projection(dict(item))
+                if item['guest']!='mixdown':
+                    name=names.get(key) or track_name({},item['guest'],item['speaker'])
+                    if name:names[key]=info['speaker']=name
+                transcriptions[key]=info
     for row in out:
         row["quality_report"] = reports.get((row["room"],row["guest"],row["session"]))
+        if role == "admin":
+            row['display_name'] = names.get((row['room'],row['guest'],row['session']))
+            row["transcription"] = (transcriptions.get((row["room"],row["guest"],row["session"])) or
+                                    transcriptions.get((row["room"],"mixdown",row["session"])))
         if row['quality_report'] and row['quality_report'].get('files'):
             row['size_mb']=round(sum(f.get('bytes',0) for f in row['quality_report']['files'].values())/1024/1024,2)
 
@@ -4951,6 +5022,13 @@ def _apply_guest_telemetry(room: str, guest: str, payload: dict) -> None:
         # sehen, was wirklich aufgenommen wird.
         if "active_mic_deviceId" in payload:
             g["active_mic_deviceId"] = str(payload.get("active_mic_deviceId", ""))[:200]
+        local_result=payload.get('mic_self_result')
+        if isinstance(local_result,dict) and local_result.get('state') in ('pending','success','error'):
+            g['mic_self_result']={'state':local_result['state'],
+                'label':str(local_result.get('label') or '')[:120],
+                'error':str(local_result.get('error') or '')[:160]}
+        elif 'mic_self_result' in payload:
+            g.pop('mic_self_result',None)
         if "mic_active" in payload:
             g["mic_active"] = bool(payload.get("mic_active"))
         alert = payload.get("mic_alert")
@@ -5378,7 +5456,7 @@ def recording_pcm_worklet():
 
 
 # Install authentication before studio_core can register catch-all asset routes.
-from auth_routes import install as install_authentication
+from auth.auth_routes import install as install_authentication
 AUTHENTICATION = install_authentication(globals())
 
 # Recording integrity and call orchestration.

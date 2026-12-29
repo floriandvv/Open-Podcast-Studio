@@ -25,19 +25,10 @@ RUN pip install --no-cache-dir -r /app/requirements-auth.txt
 # Übernimmt server.py, die Projektmodule sowie calls/ und locale/.
 COPY . /app
 
-# A flat folder export has the same sources but loses subdirectories.
-# Restore the canonical layout in the image only for that build context.
-RUN set -eu; \
-    if [ ! -f calls/jitsi.py ]; then \
-        mkdir -p calls; \
-        mv jitsi.py mirotalk.py webhooks.py call.js admin.js \
-           mirotalk-podcast-config.js mod_openpodcast_lifecycle.lua calls/; \
-    fi; \
-    if [ ! -d locale ]; then mkdir -p locale; mv de.json en.json locale/; fi; \
-    test -r calls/admin.js && test -r calls/call.js && test -r locale/de.json && test -r locale/en.json
-
+RUN test -r ui-dist/login.html && test -r ui-dist/token_error.html && test -r ui-dist/share.html && \
+    test -r auth/auth-admin.js && test -r auth/auth-login.js && \
+    test -r calls/admin.js && test -r locale/de.json && test -r locale/en.json && test -r marker_migration.py && test -r startup.py && \
+    python -c "import auth.auth_routes, auth.auth_store, studio_core, uvicorn"
 USER podcast
-
 EXPOSE 8000
-
 CMD ["python", "server.py"]
