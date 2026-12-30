@@ -4,7 +4,7 @@
 
 # Web application and modern WebSocket backend
 fastapi>=0.115,<1
-uvicorn[standard]>=0.35,<1
+uvicorn[standard]>=0.58.0,<1
 websockets>=13
 
 # Authentication and OIDC
